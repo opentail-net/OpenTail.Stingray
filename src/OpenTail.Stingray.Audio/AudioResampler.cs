@@ -1,13 +1,13 @@
 using System.Collections.Concurrent;
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Audio;
 
-/// <summary>
-/// Preset quality levels for windowed-sinc resampling.
-/// Controls the half-width (tap count = 2 * L) of the convolution kernel.
-/// </summary>
+/// <summary>How many crossings of the sinc the filter takes in on each side: more make its edge steeper.</summary>
 public enum ResampleQuality
 {
+    /// <summary>torchaudio's default, for networks that were trained on sound resampled by it and hear the difference (CAM++).</summary>
+    Torchaudio = 6,
     SuperFast = 8,
     Fast = 16,
     Balanced = 32,
@@ -16,14 +16,17 @@ public enum ResampleQuality
 }
 
 /// <summary>
-/// High-fidelity, band-limited windowed-sinc audio resampler ported from Transformations.Audio.
-/// Uses exact rational phase caching and SIMD-accelerated convolution.
+/// Windowed-sinc resampling between any two rates. Sound that no longer fits under half the new rate is filtered out. Each of the few
+/// positions an output sample can have between two input samples has its own filter, made once.
 /// </summary>
 public static class AudioResampler
 {
+    /// <summary>Where the filter cuts, as a share of half the lower rate: torchaudio's <c>rolloff</c>, and the middle of the edge of soxr's HQ filter (librosa's default), which ends at half the lower rate.</summary>
+    private const double TorchaudioCut = 0.99, Cut = 0.9565;
+
     private static readonly ConcurrentDictionary<KernelKey, double[][]> s_kernelPhaseBanks = new();
 
-    private readonly record struct KernelKey(int HalfWidth, int Numerator, int Denominator);
+    private readonly record struct KernelKey(ResampleQuality Quality, int Numerator, int Denominator);
 
     /// <summary>
     /// Resamples interleaved floating-point audio from <paramref name="inRate"/> to <paramref name="outRate"/>.
@@ -47,18 +50,13 @@ public static class AudioResampler
         if (inRate == outRate)
             return inputData.ToArray();
 
-        int kernelHalfWidth = (int)quality;
         double ratio = (double)outRate / inRate;
         int rateGcd = Gcd(inRate, outRate);
         int p = inRate / rateGcd;
         int q = outRate / rateGcd;
+        double[][] phaseBank = s_kernelPhaseBanks.GetOrAdd(new KernelKey(quality, p, q), static k => MakeFilters(k));
 
-        var phaseBank = GetPhaseBank(kernelHalfWidth, p, q);
-
-        if (channels == 1)
-        {
-            return ResampleSingleChannel(inputData, ratio, p, q, kernelHalfWidth, phaseBank);
-        }
+        if (channels == 1) return ResampleSingleChannel(inputData, ratio, p, q, phaseBank);
 
         // Multi-channel: split -> resample each -> interleave
         int frames = inputData.Length / channels;
@@ -73,7 +71,7 @@ public static class AudioResampler
         float[][] resampledChannels = new float[channels][];
         Parallel.For(0, channels, c =>
         {
-            resampledChannels[c] = ResampleSingleChannel(channelData[c], ratio, p, q, kernelHalfWidth, phaseBank);
+            resampledChannels[c] = ResampleSingleChannel(channelData[c], ratio, p, q, phaseBank);
         });
 
         int outFrames = resampledChannels[0].Length;
@@ -87,134 +85,49 @@ public static class AudioResampler
         return output;
     }
 
-    private static double[][] GetPhaseBank(int kernelHalfWidth, int p, int q)
+    private static float[] ResampleSingleChannel(ReadOnlySpan<float> channel, double ratio, int p, int q, double[][] phaseBank)
     {
-        var key = new KernelKey(kernelHalfWidth, p, q);
-        return s_kernelPhaseBanks.GetOrAdd(key, static k =>
-        {
-            int qVal = k.Denominator;
-            var bank = new double[qVal][];
-            for (int rem = 0; rem < qVal; rem++)
-            {
-                bank[rem] = ComputeKernel(rem, qVal, k.HalfWidth);
-            }
-            return bank;
-        });
-    }
-
-    private static unsafe float[] ResampleSingleChannel(
-        ReadOnlySpan<float> channel,
-        double ratio,
-        int p,
-        int q,
-        int kernelHalfWidth,
-        double[][] phaseBank)
-    {
-        int inputLength = channel.Length;
-        int outputLength = (int)Math.Round(inputLength * ratio);
+        int outputLength = (int)Math.Round(channel.Length * ratio), taps = phaseBank[0].Length, half = taps / 2;
         if (outputLength <= 0) return [];
 
-        float[] output = new float[outputLength];
+        // The first and last sample go on beyond the ends, so that no output sample needs a check.
+        int pad = half + 16;
+        var padded = new double[channel.Length + 2 * pad];
+        padded.AsSpan(0, pad).Fill(channel[0]);
+        TensorPrimitives.ConvertChecked(channel, padded.AsSpan(pad, channel.Length));
+        padded.AsSpan(pad + channel.Length).Fill(channel[^1]);
 
-        // Boundary padding to avoid bounds checks in the hot convolution loop
-        int pad = kernelHalfWidth + 16;
-        int totalPad = ((pad + 7) / 8) * 8;
-        double[] padded = new double[inputLength + 2 * totalPad];
-
-        for (int i = 0; i < totalPad; i++)
-            padded[i] = channel[0];
-
-        for (int i = 0; i < inputLength; i++)
-            padded[totalPad + i] = channel[i];
-
-        for (int i = 0; i < totalPad; i++)
-            padded[totalPad + inputLength + i] = channel[inputLength - 1];
-
-        int kernelLength = 2 * kernelHalfWidth;
-
-        fixed (double* pPad = padded)
-        fixed (float* pOut = output)
-        {
-            var padPtr = pPad;
-            var outPtr = pOut;
-
-            if (outputLength >= 4096)
-            {
-                Parallel.For(0, outputLength, i =>
-                {
-                    long num = (long)i * p;
-                    int inputCenter = (int)(num / q);
-                    int rem = (int)(num % q);
-
-                    double[] kernel = phaseBank[rem];
-                    int startIdx = totalPad + inputCenter - kernelHalfWidth + 1;
-                    double* winPtr = padPtr + startIdx;
-
-                    double sum = 0.0;
-                    fixed (double* kPtr = kernel)
-                    {
-                        for (int k = 0; k < kernelLength; k++)
-                        {
-                            sum += winPtr[k] * kPtr[k];
-                        }
-                    }
-
-                    outPtr[i] = (float)sum;
-                });
-            }
-            else
-            {
-                for (int i = 0; i < outputLength; i++)
-                {
-                    long num = (long)i * p;
-                    int inputCenter = (int)(num / q);
-                    int rem = (int)(num % q);
-
-                    double[] kernel = phaseBank[rem];
-                    int startIdx = totalPad + inputCenter - kernelHalfWidth + 1;
-                    double* winPtr = padPtr + startIdx;
-
-                    double sum = 0.0;
-                    fixed (double* kPtr = kernel)
-                    {
-                        for (int k = 0; k < kernelLength; k++)
-                        {
-                            sum += winPtr[k] * kPtr[k];
-                        }
-                    }
-
-                    outPtr[i] = (float)sum;
-                }
-            }
-        }
-
+        var output = new float[outputLength];
+        if (outputLength >= 4096) Parallel.For(0, outputLength, One);
+        else for (int i = 0; i < outputLength; i++) One(i);
         return output;
+
+        void One(int i)
+        {
+            (long center, long phase) = Math.DivRem((long)i * p, q);
+            output[i] = (float)TensorPrimitives.Dot<double>(padded.AsSpan(pad + (int)center - half + 1, taps), phaseBank[phase]);
+        }
     }
 
-    private static double[] ComputeKernel(int rem, int q, int kernelHalfWidth)
+    /// <summary>One filter for each position between two input samples.</summary>
+    private static double[][] MakeFilters(KernelKey key)
     {
-        int kernelLength = 2 * kernelHalfWidth;
-        double frac = (double)rem / q;
-        double[] weights = new double[kernelLength];
-        double sum = 0;
-
-        for (int i = 0; i < kernelLength; i++)
+        // Going down, the filter is stretched so that it cuts at the new, lower limit. Going up there is nothing to take out.
+        int crossings = (int)key.Quality;
+        double lower = Math.Min(1, (double)key.Denominator / key.Numerator), cut = key.Quality == ResampleQuality.Torchaudio ? TorchaudioCut * lower : lower < 1 ? Cut * lower : 1;
+        int half = (int)Math.Ceiling(crossings / cut);
+        var bank = new double[key.Denominator][];
+        for (int phase = 0; phase < bank.Length; phase++)
         {
-            int k = i - kernelHalfWidth + 1;
-            double x = frac - k;
-            double w = Sinc(x) * Hann(x, kernelHalfWidth);
-            weights[i] = w;
-            sum += w;
+            double[] weights = bank[phase] = new double[2 * half];
+            for (int i = 0; i < weights.Length; i++)
+            {
+                double x = cut * ((double)phase / key.Denominator - (i - half + 1));
+                weights[i] = Sinc(x) * Hann(x, crossings);
+            }
+            TensorPrimitives.Divide(weights, TensorPrimitives.Sum<double>(weights), weights); // a steady level stays the same
         }
-
-        // Normalize filter gain to 1.0 (DC unity gain)
-        if (Math.Abs(sum) > 1e-9)
-        {
-            for (int i = 0; i < kernelLength; i++)
-                weights[i] /= sum;
-        }
-
-        return weights;
+        return bank;
     }
 
     private static double Sinc(double x)
