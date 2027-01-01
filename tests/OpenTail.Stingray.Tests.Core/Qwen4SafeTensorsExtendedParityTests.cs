@@ -238,6 +238,72 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public unsafe void NativeVsGgufExpertProjectionLayout()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_EXPERT_LAYOUT") == "1",
+            "Checkpoint expert comparison requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        using var gguf = GgufModel.Open(path!);
+        double worstCosine = 1, worstRelative = 0;
+        int compared = 0;
+        foreach (int layer in new[] { 0, 19, 29 })
+        {
+            var fused = native.FindTensor($"blk.{layer}.ffn_gate_up_exps.weight")!.Value;
+            var down = native.FindTensor($"blk.{layer}.ffn_down_exps.weight")!.Value;
+            Assert.Equal(3, fused.Dimensions.Length);
+            Assert.Equal(3, down.Dimensions.Length);
+            long inter = fused.Dimensions[1] / 2;
+            Assert.Equal(inter * 2, fused.Dimensions[1]);
+            Assert.Equal(inter, down.Dimensions[0]);
+            Assert.Equal(fused.Dimensions[2], down.Dimensions[2]);
+            foreach (string projection in new[] { "gate", "up", "down" })
+            {
+                var n = projection == "down" ? down : fused;
+                var direct = gguf.FindTensor($"blk.{layer}.ffn_{projection}_exps.weight");
+                var g = direct ?? (projection == "down" ? throw new InvalidDataException("Missing down experts.")
+                    : gguf.FindTensor($"blk.{layer}.ffn_gate_up_exps.weight") ?? throw new InvalidDataException("Missing gate/up experts."));
+                long nRows = n.Dimensions[1], gRows = g.Dimensions[1];
+                long rows = projection == "down" ? nRows : inter;
+                Assert.Equal(n.Dimensions[0], g.Dimensions[0]);
+                Assert.Equal(n.Dimensions[2], g.Dimensions[2]);
+                Assert.Equal(direct is null ? inter * 2 : rows, gRows);
+                int cols = checked((int)n.Dimensions[0]);
+                int ns = checked((int)DTypeInfo.ByteSize(cols, n.DType));
+                int gs = checked((int)DTypeInfo.ByteSize(cols, g.DType));
+                byte* np = native.GetTensorDataPtr(n), gp = gguf.GetTensorDataPtr(g);
+                float[] x = new float[cols], y = new float[cols];
+                foreach (long expert in new[] { 0L, 7L, 63L, 127L, n.Dimensions[2] - 1 })
+                foreach (long row in new[] { 0L, rows / 2, rows - 1 })
+                {
+                    long nr = expert * nRows + row + (projection == "up" ? inter : 0);
+                    long gr = expert * gRows + row + (projection == "up" && direct is null ? inter : 0);
+                    Dequantize.ToFloat32(new ReadOnlySpan<byte>(np + nr * ns, ns), x, n.DType, cols);
+                    Dequantize.ToFloat32(new ReadOnlySpan<byte>(gp + gr * gs, gs), y, g.DType, cols);
+                    double dot = 0, xx = 0, yy = 0, error = 0;
+                    for (int i = 0; i < cols; i++)
+                    {
+                        double u = x[i], v = y[i], d = u - v;
+                        dot += u * v; xx += u * u; yy += v * v; error += d * d;
+                    }
+                    double cosine = dot / Math.Sqrt(xx * yy), relative = Math.Sqrt(error / xx);
+                    Assert.True(double.IsFinite(cosine) && cosine >= 0.99 && double.IsFinite(relative) && relative <= 0.15,
+                        $"Layer {layer} {projection}, expert {expert}, row {row}: cosine {cosine:G6}, relative RMS {relative:G6}.");
+                    worstCosine = Math.Min(worstCosine, cosine);
+                    worstRelative = Math.Max(worstRelative, relative);
+                    compared++;
+                }
+            }
+        }
+        Console.WriteLine($"Compared {compared} expert rows: minimum cosine {worstCosine:G6}, maximum relative RMS {worstRelative:G6}.");
+        Assert.Equal(135, compared);
+    }
+
+    [Fact]
     public void NativeVsGgufGdnProjectionLayout()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_GDN_LAYOUT") == "1",
