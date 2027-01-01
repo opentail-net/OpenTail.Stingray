@@ -153,6 +153,19 @@ public interface IVisionOpsBackend : IComputeBackend
     void SgemmSiluGate(Tensor C, Tensor A, Tensor B, int M, int K, int N, int inputRowOffsetElements = 0)
         => throw new NotSupportedException();
 
+    /// <summary>Whether there are <see cref="SgemmFull"/> for weights of this type and <see cref="AttentionFull"/>.</summary>
+    bool ComputesInFull(DType weights) => false;
+
+    /// <summary>C[M, N] = A[M, K] x B[N, K]^T in full precision throughout, for a network that makes much of small differences, such as a language model. The other
+    /// products may add up in half precision, which is about twice as fast and good enough for picture transformers.</summary>
+    void SgemmFull(Tensor C, Tensor A, Tensor B, int M, int K, int N)
+        => throw new NotSupportedException();
+
+    /// <summary>Attention for heads of 128 values in full precision throughout, where <see cref="IImageOpsBackend.MultiHeadAttentionTiled(Tensor, Tensor, Tensor, Tensor, int, int, int, int)"/>
+    /// takes half precision when the scores are small enough for it. Queries and output [qRows, heads * 128], keys and values [kRows, heads * 128].</summary>
+    void AttentionFull(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads)
+        => throw new NotSupportedException();
+
     /// <summary>C[M, N] = (A * sigmoid(gate)) x B[N, K]^T, with A and its gate [M, K]. A may hold the gated values afterwards.</summary>
     void SgemmSigmoidGate(Tensor C, Tensor A, Tensor gate, Tensor B, int M, int K, int N)
     {

@@ -48,11 +48,16 @@ The same for the other models (a product in Q4_K throughout, though some of thei
   - **Together with item 4: 95.2 -> 91.4 s**, 7.5 -> 7.4 GB at the peak, and the same picture byte for byte. Qwen-Image 2.1: 84.4 -> 83.6 s and 8.4 -> 7.7 GB, FLUX.3 98.5 -> 98.2 s, both byte for byte the same as without these changes.
 - [x] **4c. Krea-2: adding a part's result, the next norm and the conversion in one step (`AddNormSgemm`); the attention's gate in the conversion (`SgemmSigmoidGate`).** 4.92 -> 3.14 ms (twice a block) and 3.15 -> 1.73 ms.
   **91.2, 91.3 and 91.2 -> 90.0, 90.5 and 90.5 s**, a step 14.26 -> 14.13 s, the same picture byte for byte. Pictures with an add-on keep the separate steps.
+  **At 1024x1024 all of today's changes together: 417.3 -> 399.3 s** (one run each), 9.4 -> 9.1 GB, the same picture byte for byte.
 - [x] **5. Norm and rotation in one step for the blocks that still take two** (MiniMax-H3-Image, Ideogram 4.6, MOSS-Image, FLUX.3 Klein, Qwen-Image 2.1, SeedVR2): measured, **not worth it**. About 1 of 170 to 360 ms a block.
 - [x] **6. The models that were not covered yet**: timed the same way, see the second table. Their blocks are close to the best rate too. What is left there: Ideogram's attention, and Radiance's pixel head, half of which runs on the processor.
-- [ ] **7. Reading the prompt on the graphics chip** for Klein 4B and Klein 9B. (FLUX.3 already reads one filling row only and repeats it, so it has little to gain.) About 3 of 37.7 s and 7 of 72.7 s (estimates). The most work of the list. Go on only if the picture is as close to the
-  full-precision one as it is today. An [earlier note](2026-12-31-backend-defaults.md) put it off as "at most about 6 s of 48 s"; since then the rest became faster, so its share grew.
-- [ ] **8. The same prompt on the processor, same numbers**: no keys and values for filling rows, which nobody looks at (5% of the products); no page fault for every 4 KB of weights (0.3 to 0.8 s).
+- [x] **7. The prompt of Klein 4B and 9B: the graphics chip does most of the filling rows** (`Qwen3FillingRows`). Klein reads every prompt as 512 rows, and the ones after its words see only the words. The chip takes the last whole 128s of them, the
+  processor the others and the words, at the same time; the weights go through three layers' worth of buffers. (FLUX.3 already reads one filling row and repeats it.)
+  - **Klein 4B 37.4, 37.5 and 37.4 -> 34.4, 34.6 and 34.3 s, Klein 9B 68.4, 68.1 and 68.2 -> 63.9, 63.8 and 63.0 s**, in turn, the same memory. The prompt alone: 5.6 -> 3.4 s and 9.2 -> 4.8 s.
+  - All in full precision (`SgemmFull`, `AttentionFull`). Against a calculation in double precision through all 27 layers of the 4B, on a sample of rows, the chip is 3.3e-5 off and the processor 4.1e-5.
+  - The picture against the one drawn wholly on the processor, mean difference of 255: 4B 0.20 before, 0.34 now; 9B 0.73 before, 0.76 now.
+- [x] **8. The same prompt on the processor, same numbers**: no keys and values for filling rows, which nobody looks at: 0.3 to 0.5 s less, the same picture byte for byte. Now part of item 7, and what a PC without an integrated graphics chip gets.
+  Not done: avoiding a page fault for every 4 KB of weights; the processor now does a quarter of the rows, so it would save less than the 0.3 to 0.8 s estimated.
 - [ ] **9. Then speech: a scan only.** Time the stages of each engine once, compare with the best rate of its kind as here, and take up only what promises a clear gain. Known leads are in [the current work list](../../00-current-work.md)
   (Qwen3-TTS's predictor and codec). No long project without a measured reason.
 
@@ -68,7 +73,7 @@ Every item: the old and the new program in turn, at least two runs each, files i
 | Z-Image | yes, faster | - |
 | FLUX.1, Chroma1 HD, Flash and Base | yes, faster | - |
 | Krea-2 | yes, faster | - |
-| FLUX.2 Klein 4B and 9B | yes | items 7 and 8 |
+| FLUX.2 Klein 4B and 9B | yes, faster | - |
 | Qwen-Image 2.1 Turbo | [products and attention](2026-12-31-qwen21-turbo-q5-time-breakdown.md) | - |
 | FLUX.3 Klein | yes (97 s, 16 steps) | - |
 | MiniMax-H3-Image, MOSS-Image | yes (52 and 71 to 84 s) | - |
@@ -85,5 +90,8 @@ Every item: the old and the new program in turn, at least two runs each, files i
 - **Another share of the product per thread** than 4 rows by 8 columns: 8x8 and 4x16 run at 1.27 to 1.76 TFLOP/s against 1.87 to 2.04, 8x16 at 0.3; tiles with 64 threads at 0.7 to 1.0. The present share stays.
 - **Norm and gated sum reading four numbers at a time** instead of one: no faster, both already run at the memory's speed (35 to 42 GB/s).
 - **Keeping compiled GPU programs between runs**: the driver already does. Seventeen programs take 1040 ms the very first time and 7 ms in every later process. So the first run after an update is about a second slower.
+- **Klein's prompt in half precision**, with the product of the picture transformers: as fast as the way that was taken, but not as good. That product divides its inputs by 128, and Qwen3's normalised rows are around 0.03, so they lost digits: 0.0024 off
+  a product, and the filling rows ended 23% off. A scale for each row made it 0.0006 and 2%, and still the 4B's picture was 3.3 of 255 away from the full-precision one. **For a language model use `SgemmFull` and `AttentionFull`**: half the speed of half precision, twice that of the processor.
+- **Klein's transformer uploaded while the last layers of the prompt are read**: 0.1 s for the 4B, nothing for the 9B. The first step is slower because the copying and the chip share the memory, not because the chip waits.
 - **Skipping the empty part of the last tile** (Krea-2's 1052 rows fill 16 tiles of 64 and 28 rows of a 17th): 20% slower (41 -> 50 ms), with the threads laid out either way. The test inside the loop costs more than the empty rows.
 - **The processor's own product** has little left: 0.62 to 0.72 TFLOP/s, where the same loop with everything in the caches reaches 0.81.

@@ -171,7 +171,7 @@ public sealed class Flux2Pipeline : IDisposable
         {
             ditWeights = IsGguf(ditPath) ? GgufWeightLoader.Open(ditPath) : SafetensorsLoader.Open(ditPath);
             var transformer = new Flux2DiT(ditWeights, Flux2Params.KleinOf(ditWeights));
-            encoder = new Flux2KleinTextEncoder(textEncoder, tokenizerDir);
+            encoder = new Flux2KleinTextEncoder(textEncoder, tokenizerDir, ditBackend);
             if (encoder.OutDim != transformer.Params.ContextInDim)
                 throw new ArgumentException($"This FLUX.2 Klein reads its prompt with a Qwen3 of width {transformer.Params.ContextInDim / 3} " +
                     $"(2560 is Qwen3-4B, 4096 is Qwen3-8B), and {Path.GetFileName(textEncoder)} has {encoder.Hidden}.", nameof(textEncoder));

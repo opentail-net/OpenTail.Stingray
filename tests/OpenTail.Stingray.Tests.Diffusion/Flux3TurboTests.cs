@@ -28,8 +28,8 @@ public sealed class Flux3TurboTests
         return bytes;
     }
 
-    /// <summary>Writes a safetensors file with the given F32 tensors and, if given, a pdd_config in its metadata. Returns its path.</summary>
-    internal static string WriteSafetensors(string? pddConfig, IEnumerable<(string Name, int[] Shape, byte[] Bytes)> tensors)
+    /// <summary>Writes a safetensors file with the given tensors, all of one type, and, if given, a pdd_config in its metadata. Returns its path.</summary>
+    internal static string WriteSafetensors(string? pddConfig, IEnumerable<(string Name, int[] Shape, byte[] Bytes)> tensors, string type = "F32")
     {
         var data = new MemoryStream();
         var entries = new List<string>();
@@ -37,7 +37,7 @@ public sealed class Flux3TurboTests
         {
             long start = data.Position;
             data.Write(bytes);
-            entries.Add($"\"{name}\":{{\"dtype\":\"F32\",\"shape\":[{string.Join(",", shape)}],\"data_offsets\":[{start},{data.Position}]}}");
+            entries.Add($"\"{name}\":{{\"dtype\":\"{type}\",\"shape\":[{string.Join(",", shape)}],\"data_offsets\":[{start},{data.Position}]}}");
         }
         var parts = new List<string>();
         // The config is plain text with quotes: escape the two characters that need it.

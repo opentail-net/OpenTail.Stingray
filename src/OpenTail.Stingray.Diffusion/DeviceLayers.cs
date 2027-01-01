@@ -72,6 +72,13 @@ internal sealed class DeviceLayers<T> : IDisposable where T : class
         }
     }
 
+    /// <summary>Gives a layer back that is not needed again. The device must be done with it.</summary>
+    public void Release(int layer)
+    {
+        _free(this[layer]);
+        _layers[layer] = null;
+    }
+
     public void Dispose()
     {
         _stop = true;

@@ -12,12 +12,12 @@ The models the project's owner recommends, chosen from the pictures below (2026-
 
 | | Good for | GPU time, 512x512 | CPU time | Peak memory, GPU |
 |---|---|---|---|---|
-| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and quick changes to a picture with words | 38.0 s | 97.1 s | 10.2 GB |
+| ✅ **FLUX.2 Klein 4B** | Everyday pictures, and quick changes to a picture with words | 34.3 to 34.6 s | 97.1 s | 10.0 GB |
 | ✅ **Z-Image-Turbo** | Nearly the same quality with less memory | 38.1 to 38.6 s | 96.8 s | 6.4 GB |
 | ✅ **SDXL-Turbo** | Quick pictures at 1024x1024, drawn in two passes; hands are its weak point | 36.0 to 36.9 s (one pass at 512x512: 11.3 to 12.6 s) | 79.7 s (one pass: 30.7 to 32.9 s) | 12.5 GB (9.1) |
 | ✅ **DreamShaper XL Lightning** | People and groups at 1024x1024, drawn in two passes; do not rely on it for writing (approved 2026-12-24) | 53.4 to 53.8 s | 126.8 s | 12.5 GB |
 | ✅ **Stable Diffusion 3.5 Medium** | The best light; 20 steps | 115.8 s | 178.9 s | 6.9 GB |
-| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 69.8 s | 190.2 s | 9.1 GB |
+| ✅ **FLUX.2 Klein 9B** | Good picture quality, weaker at following the prompt: two bottles when asked for three. Lowest of the approved models (owner) | 63.0 to 63.9 s | 190.2 s | 8.8 GB |
 | ✅ **Qwen-Image 2.1 Turbo** | **The editor: changing a picture with words** (approved for that 2026-12-24). Natural light, counts and places things correctly | 83.3 to 83.9 s; an edit 118.7 s (before 2026-12-31) | 237.1 s; an edit 285.7 s | 7.7 GB; an edit 14.6 GB |
 | ✅ **Krea-2 Turbo** | Sharp detail in rope and wood; counts and places things correctly | 90.0 to 90.5 s | 278.3 s | 7.4 GB |
 | ✅ **FLUX.3 Klein**, the quick model | The least memory; good faces and natural hands, counts things correctly; watercolour, drawn tightly (approved 2026-12-24) | 97.3 s | 305.1 s | 3.7 GB |
@@ -266,7 +266,7 @@ the disk and takes longer.
 | SDXL-Turbo, half precision, one pass (`--second-pass 1`) | 4 | **11.3 to 12.6 s** | 70% | 30.7 to 32.9 s | 9.1 GB | 19.2 GB |
 | The same in two passes, the default since later that day: the picture is **1024x1024** | 4 and 1 | **36.0 to 36.9 s** (3 prompts) | 77% | 79.7 s | 12.5 GB | 28.1 GB |
 | DreamShaper XL Lightning, two passes, **1024x1024**; Juggernaut and RealVisXL Lightning take the same on the GPU, and were not timed on the CPU | 5 and 1 | **53.4 to 53.8 s** (4 prompts) | 83% | 126.8 s | 12.5 GB | 27.0 GB |
-| FLUX.2 Klein 4B | 4 | **38.0 s** | 71% | 97.1 s | 10.2 GB | 11.3 GB |
+| FLUX.2 Klein 4B (GPU 2026-12-31) | 4 | **34.3 to 34.6 s** (3 runs) | 71% (before) | 97.1 s | 10.0 GB | 11.3 GB |
 | Mage-Flow Turbo, half precision (2026-12-25) | 4 | **15.2 and 19.0 s** | 43 to 55% | 34.3 to 41.1 s | 8.3 GB | 8.3 GB |
 | The same at **1024x1024** (2026-12-24, files downloading beside it) | 4 | 48.2 and 48.8 s | 80% | not timed | 9.2 GB | - |
 | MiniMax-H3-Image Q4_K_M (2026-12-25) | 6 | **51.9 to 52.7 s** (5 prompts) | 84 to 85% | 126.7 s | 12.9 GB | 12.4 GB |
@@ -285,11 +285,11 @@ the disk and takes longer.
 | Stable Diffusion 1.5, full precision (times 2026-12-31) | 20 | **47.1 s** | 94% (before) | 129.6 s | 4.9 GB | 9.7 GB |
 | Realistic Vision 5.1, half precision, with its separate VAE | 20 | **53.9 to 57.6 s** (4 prompts) | 96% | 133.5 to 136.4 s | 4.3 GB | 9.3 GB |
 | FLUX.1-schnell Q4_K_S | 4 | **65.2 s** | 72% | 158.2 and 163.4 s (2026-12-25; about 45 s less until then, with rounded inputs, further from the GPU's picture) | 9.3 GB | 24.1 GB |
-| FLUX.2 Klein 9B Q4_K_M | 4 | **69.8 s** | 79% | 190.2 s | 9.1 GB | 9.2 GB |
+| FLUX.2 Klein 9B Q4_K_M (GPU 2026-12-31) | 4 | **63.0 to 63.9 s** (3 runs) | 79% (before) | 190.2 s | 8.8 GB | 9.2 GB |
 | Qwen-Image 2.1 Turbo Q5_K_M (GPU 2026-12-31) | 8 | **83.3 and 83.9 s** | 87% (before) | 237.1 s | 7.7 GB | 8.3 GB |
 | FLUX.3 Klein Q4_K_M | 16 | **97.3 s** | 96% | 305.1 s | 3.7 GB | 3.8 GB |
 | Krea-2 Turbo Q4_K_M (GPU 2026-12-31) | 6 | **90.0 to 90.5 s** (3 runs) | 94% (before) | 278.3 s | 7.4 GB | 7.5 GB |
-| The same at **1024x1024** (2026-12-25, quiet PC; [the fisherman](compare/fisherman-krea-2-1024.jpg)) | 6 | 426.7 and 433.3 s (4 steps 288.2 s, 8 steps 565.1 s) | 96 to 98% | not timed | 9.5 GB | - |
+| The same at **1024x1024** (2026-12-31, one run; [the fisherman](compare/fisherman-krea-2-1024.jpg) is from 2026-12-25) | 6 | 399.3 s (2026-12-25: 426.7 and 433.3 s; 4 steps 288.2 s, 8 steps 565.1 s) | 96 to 98% (before) | not timed | 9.1 GB | - |
 | Stable Diffusion 3.5 Medium Q4_K_M | 20 | **115.8 s** | 84% | 178.9 s | 6.9 GB | 14.1 GB |
 | SDXL base 1.0, two passes, **1024x1024** | 20 and 5 | 174 s (one run, files downloading beside it) | - | not timed | 12.3 GB | - |
 
@@ -299,7 +299,7 @@ Peak memory includes the model file that is read straight from the disk; Windows
 
 | Part of the work | Runs on |
 |---|---|
-| Reading the prompt | CPU, for every model |
+| Reading the prompt | CPU, for every model; since 2026-12-31 an integrated GPU does most of FLUX.2 Klein's filling rows at the same time |
 | Drawing, step by step (most of the time) | GPU, for every model |
 | Turning the result into pixels | GPU, for every model; since 2026-12-24 also for Krea-2, Qwen-Image and Qwen-Image 2.1. One small step stays on the CPU: 0.1 to 0.2 s at 512x512, 1.3 s at 1024x1024 with SDXL |
 | Reading a picture that is to be changed | GPU for SDXL, Stable Diffusion 1.5 and FLUX.2 Klein, since later on 2026-12-24; one step in the middle stays on the CPU, 1.2 s at 1024x1024 |

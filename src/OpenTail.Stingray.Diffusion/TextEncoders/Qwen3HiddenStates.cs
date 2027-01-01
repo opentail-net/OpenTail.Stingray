@@ -31,6 +31,9 @@ public sealed class Qwen3HiddenStates : IDisposable
     // Queries, keys and values from one matrix, and the MLP's gate and up from another.
     private readonly bool _merged;
 
+    /// <summary>Helps with the filling rows of <see cref="Run"/> where that pays, in the same precision.</summary>
+    internal IComputeBackend? Device { get; init; }
+
     public int Hidden { get; }
     public int Layers { get; }
     public int Vocab { get; }
@@ -113,7 +116,10 @@ public sealed class Qwen3HiddenStates : IDisposable
             if (after[i] < 1 || after[i] > Layers || i > 0 && after[i] <= after[i - 1])
                 throw new ArgumentException($"The layer counts must rise from 1 to {Layers}; got {after[i]} at place {i}.", nameof(after));
 
-        int real = ids.Length, len = real + padRows, last = after[^1];
+        int real = ids.Length, last = after[^1];
+        // A device takes the last filling rows, while the processor does the others and the words.
+        var shape = _merged ? null : Shape;
+        int onDevice = shape is null ? 0 : Qwen3FillingRows.RowsOn(Device, _weights, shape, padRows, last), len = real + padRows - onDevice;
         var x = new float[len * Hidden];
         for (int t = 0; t < len; t++) ReadRow(WordTable, t < real ? ids[t] : padToken, x.AsSpan(t * Hidden, Hidden));
 
@@ -121,18 +127,58 @@ public sealed class Qwen3HiddenStates : IDisposable
         // A query sees the keys up to its own position that are inside the prompt: the causal mask and the padding mask.
         Func<int, (int, int)> sees = t => (0, Math.Min(t + 1, real));
 
-        var states = new float[after.Length][];
-        int next = 0;
-        for (int layer = 0; layer < last; layer++)
-        {
-            DecoderLayer(x, layer, len, cos, sin, sees, past: null);
-            // x is updated in place, so a state must be a copy.
-            while (next < after.Length && after[next] == layer + 1)
-                states[next++] = (float[])x.Clone();
-        }
+        int[] taps = after.ToArray();
+        var states = Array.ConvertAll(taps, _ => new float[(real + padRows) * Hidden]);
+        if (onDevice == 0) Here(null, null);
+        else Both(ids.Length);
         lastRow = x.AsSpan((real - 1) * Hidden, Hidden).ToArray();
         return states;
+
+        void Here(Memory? kept, TaskCompletionSource[]? ready)
+        {
+            for (int layer = 0, next = 0; layer < last; layer++)
+            {
+                DecoderLayer(x, layer, len, cos, sin, sees, kept, seen: real);
+                ready?[layer].SetResult();
+                // x is updated in place, so a state must be a copy.
+                if (taps[next] == layer + 1) x.CopyTo(states[next++], 0);
+            }
+        }
+
+        void Both(int words)
+        {
+            var memory = NewMemory(words);
+            var ready = Array.ConvertAll(new int[last], _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            var here = Task.Run(() =>
+            {
+                try { Here(memory, ready); }
+                catch (Exception e) { foreach (var layer in ready) layer.TrySetException(e); throw; }
+            });
+            try
+            {
+                var filling = new float[onDevice * Hidden];
+                for (int t = 0; t < onDevice; t++) ReadRow(WordTable, padToken, filling.AsSpan(t * Hidden, Hidden));
+                var rope = shape!.Rope(onDevice, (row, angles) =>
+                {
+                    for (int i = 0; i < angles.Length; i++) angles[i] = (padPosition ?? len + row) * _invFreq[i];
+                });
+                Qwen3FillingRows.Run(Device!, _weights, shape, filling, rope, words, layer =>
+                {
+                    ready[layer].Task.GetAwaiter().GetResult();
+                    return (memory.Keys[layer], memory.Values[layer]);
+                }, taps, (tap, rows) => rows.CopyTo(states[tap], len * Hidden));
+            }
+            finally
+            {
+                ((IAsyncResult)here).AsyncWaitHandle.WaitOne();
+            }
+            here.GetAwaiter().GetResult();
+        }
     }
+
+    private GatedBlocks.GatedBlockShape Shape => new(_prefix + "model.layers", Layers, Hidden, QueryHeads, HeadDim, Intermediate, HeadDim / 2, Eps,
+        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], "self_attn.o_proj", ["mlp.gate_proj", "mlp.up_proj"], "mlp.down_proj",
+        "self_attn.q_norm.weight", "self_attn.k_norm.weight", QkvByHead: false, Bias: false) { KeyHeads = KvHeads };
 
     /// <summary>The keys and values that rows leave behind in every layer, for the rows after them.</summary>
     public sealed class Memory
@@ -165,7 +211,7 @@ public sealed class Qwen3HiddenStates : IDisposable
         if (from + rows > past.Capacity) throw new ArgumentException($"{rows} rows after {from}, with room for {past.Capacity}.", nameof(rows));
         var (cos, sin) = Turns(rows, t => from + t);
         Func<int, (int, int)>? sees = causal ? t => (0, from + t + 1) : null;
-        for (int layer = 0; layer < Layers; layer++) DecoderLayer(x, layer, rows, cos, sin, sees, past);
+        for (int layer = 0; layer < Layers; layer++) DecoderLayer(x, layer, rows, cos, sin, sees, past, seen: rows);
         if (keep) past.Length += rows;
     }
 
@@ -187,7 +233,8 @@ public sealed class Qwen3HiddenStates : IDisposable
     public void ReadRow(string table, int token, Span<float> row) => WeightRows.Read(_weights, _prefix + table, token, row);
 
     /// <param name="sees">The keys that a row sees, those of <paramref name="past"/> first; null for all.</param>
-    private void DecoderLayer(float[] x, int layer, int len, float[] cos, float[] sin, Func<int, (int From, int To)>? sees, Memory? past)
+    /// <param name="seen">How many of the rows, from the first on, any row sees. The others need no keys and values.</param>
+    private void DecoderLayer(float[] x, int layer, int len, float[] cos, float[] sin, Func<int, (int From, int To)>? sees, Memory? past, int seen)
     {
         string p = $"model.layers.{layer}.";
         int qDim = QueryHeads * HeadDim;
@@ -201,24 +248,24 @@ public sealed class Qwen3HiddenStates : IDisposable
         {
             int width = qDim + 2 * kvDim;
             var all = Linear(h, len, Hidden, p + "self_attn.qkv_proj.weight", width);
-            (q, k, v) = (Columns(all, len, width, 0, qDim), Columns(all, len, width, qDim, kvDim), Columns(all, len, width, qDim + kvDim, kvDim));
+            (q, k, v) = (Columns(all, len, width, 0, qDim), Columns(all, seen, width, qDim, kvDim), Columns(all, seen, width, qDim + kvDim, kvDim));
         }
         else
         {
             q = Linear(h, len, Hidden, p + "self_attn.q_proj.weight", qDim);
-            k = Linear(h, len, Hidden, p + "self_attn.k_proj.weight", kvDim);
-            v = Linear(h, len, Hidden, p + "self_attn.v_proj.weight", kvDim);
+            k = Linear(h, seen, Hidden, p + "self_attn.k_proj.weight", kvDim);
+            v = Linear(h, seen, Hidden, p + "self_attn.v_proj.weight", kvDim);
         }
         Norm(q, q, len * QueryHeads, HeadDim, p + "self_attn.q_norm.weight");
-        Norm(k, k, len * KvHeads, HeadDim, p + "self_attn.k_norm.weight");
+        Norm(k, k, seen * KvHeads, HeadDim, p + "self_attn.k_norm.weight");
         ApplyRope(q, len, QueryHeads, cos, sin);
-        ApplyRope(k, len, KvHeads, cos, sin);
-        int keys = len;
+        ApplyRope(k, seen, KvHeads, cos, sin);
+        int keys = seen;
         if (past is not null)
         {
             k.CopyTo(past.Keys[layer], past.Length * kvDim);
             v.CopyTo(past.Values[layer], past.Length * kvDim);
-            (k, v, keys) = (past.Keys[layer], past.Values[layer], past.Length + len);
+            (k, v, keys) = (past.Keys[layer], past.Values[layer], past.Length + seen);
         }
         var attn = new float[len * qDim];
         PackedAttention.Run(q, k, v, attn, len, keys, QueryHeads, HeadDim, KvHeads, parallel: DiffusionParallel.Options(), range: sees);
@@ -256,7 +303,7 @@ public sealed class Qwen3HiddenStates : IDisposable
     {
         var y = new float[rows * outDim];
         // FP32 activations with a GGUF's packed weights too: this is what the picture is drawn from.
-        _products.Linear(weight, x, default, y, rows, inDim, outDim);
+        _products.Linear(weight, x.AsSpan(0, rows * inDim), default, y, rows, inDim, outDim);
         return y;
     }
 

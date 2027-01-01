@@ -16,9 +16,9 @@ Related: [stable-diffusion](stable-diffusion.md), [z-image-turbo](z-image-turbo.
 
 > [!NOTE]
 > **FLUX.2:** Actively supported in source with real weight loading across DiT, Mistral text conditioning taps, and VAE unshuffle (Tier 3 in `docs/STATUS.md`).
-> **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`. A 512x512 picture on a Ryzen 7 5700G (2026-12-24, files in memory, with loading): integrated GPU 38.0 s, CPU 97.1 s. On the processor the peak is 11 GB, 7 GB of it the mapped file, which Windows can give back.
+> **FLUX.2 Klein 4B:** `stingray image -m <folder>/flux-2-klein-4b.safetensors -p "..." -W 512 -H 512 -o out.png` (4 steps, no guidance). The `text_encoder/`, `tokenizer/` and `vae/` folders of the model repository must be beside the file. The server takes the same file as `STINGRAY_IMAGE_MODEL`. A 512x512 picture on a Ryzen 7 5700G (files in memory, with loading): integrated GPU 34.3 to 34.6 s (2026-12-31), CPU 97.1 s (2026-12-24). On the processor the peak is 11 GB, 7 GB of it the mapped file, which Windows can give back.
 >
-> **FLUX.2 Klein 9B:** the same command with `flux-2-klein-9b-Q4_K_M.gguf`; integrated GPU 69.8 s, CPU 190.2 s ([all models](../diffusion-samples/README.md#time-and-memory)). Both sizes load from safetensors or GGUF, and the prompt reader may be a Qwen3 GGUF (4B for the 4B, 8B for the 9B) beside the model or given with `--text-encoder`; `flux2-vae.safetensors` beside the model or one folder up, or `--vae`.
+> **FLUX.2 Klein 9B:** the same command with `flux-2-klein-9b-Q4_K_M.gguf`; integrated GPU 63.0 to 63.9 s (2026-12-31), CPU 190.2 s ([all models](../diffusion-samples/README.md#time-and-memory)). Both sizes load from safetensors or GGUF, and the prompt reader may be a Qwen3 GGUF (4B for the 4B, 8B for the 9B) beside the model or given with `--text-encoder`; `flux2-vae.safetensors` beside the model or one folder up, or `--vae`.
 > **FLUX.3 Image Klein:** has its own page, [flux3-klein.md](flux3-klein.md). The folder `Flux3/` in the source is older guesswork from before its release and is not used.
 
 ---

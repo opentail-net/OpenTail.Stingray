@@ -135,6 +135,32 @@ internal static class QuantizedGpuUpload
         return UploadFloats(backend, values, shape);
     }
 
+    /// <summary>BF16 matrices of a safetensors file, one below the other, as they are stored.</summary>
+    /// <param name="order">The rows to take of each matrix, or null for all as they come.</param>
+    /// <param name="picked">Room to put them together, kept by the caller for the next time.</param>
+    public static unsafe CoreTensor UploadBf16Rows(IComputeBackend backend, SafetensorsLoader file, string[] names, int rowsEach, int cols, int[]? order, ref ushort[] picked)
+    {
+        int rows = order?.Length ?? rowsEach, count = checked(rows * cols);
+        if (names.Length > 1 || order is not null) Array.Resize(ref picked, Math.Max(picked.Length, checked(names.Length * count)));
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (!file.TryGetMappedPointer(names[i], out byte* data, out long bytes, out string type) || type != "BF16" || bytes != (long)rowsEach * cols * sizeof(ushort))
+                throw new NotSupportedException($"{names[i]} is not a BF16 matrix of {rowsEach} x {cols}.");
+            var all = new ReadOnlySpan<ushort>(data, checked(rowsEach * cols));
+            if (names.Length == 1 && order is null)
+            {
+                var whole = backend.UploadBf16(all, TensorShape.D2(rows, cols));
+                MappedPages.Release(data, bytes);
+                return whole;
+            }
+            var part = picked.AsSpan(i * count, count);
+            if (order is null) all.CopyTo(part);
+            else for (int r = 0; r < rows; r++) all.Slice(order[r] * cols, cols).CopyTo(part[(r * cols)..]);
+            MappedPages.Release(data, bytes);
+        }
+        return backend.UploadBf16(picked.AsSpan(0, names.Length * count), TensorShape.D2(names.Length * rows, cols));
+    }
+
     /// <summary>Two matrices of equal width as one, the second below the first, for products whose results are used together.</summary>
     public static unsafe CoreTensor UploadStacked(IComputeBackend backend, IWeightLoader weights, string upper, string lower, int rowsEach, int cols)
     {

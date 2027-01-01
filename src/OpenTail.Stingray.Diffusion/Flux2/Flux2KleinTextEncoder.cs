@@ -57,7 +57,8 @@ public sealed class Flux2KleinTextEncoder : IDisposable
 
     /// <param name="textEncoder">The <c>text_encoder/</c> folder, or a Qwen3 GGUF, which brings its own tokenizer.</param>
     /// <param name="tokenizerDir">The <c>tokenizer/</c> folder; not used with a GGUF.</param>
-    public Flux2KleinTextEncoder(string textEncoder, string tokenizerDir)
+    /// <param name="device">Takes the filling rows, where that pays.</param>
+    public Flux2KleinTextEncoder(string textEncoder, string tokenizerDir, IComputeBackend? device = null)
     {
         if (textEncoder.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase))
         {
@@ -82,7 +83,7 @@ public sealed class Flux2KleinTextEncoder : IDisposable
                 ModelFamily = "gpt2",
             });
         }
-        _layers = new Qwen3HiddenStates(_file, RopeTheta);
+        _layers = new Qwen3HiddenStates(_file, RopeTheta) { Device = device };
     }
 
     /// <summary>The Qwen3 chat template for one user turn with thinking disabled.</summary>

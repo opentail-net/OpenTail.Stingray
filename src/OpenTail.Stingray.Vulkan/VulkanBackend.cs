@@ -1925,6 +1925,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     private ComputePipeline? _halfInputsSigmoidGatePipeline;   // Shaders.HalfInputsSigmoidGate (SgemmSigmoidGate)
     private ComputePipeline? _addNormHalfPipeline;   // Shaders.AddNormHalf (AddNormSgemm)
     private ComputePipeline? _sgemmBf16WPipeline;
+    private ComputePipeline? _sgemmBf16WFullPipeline;   // SgemmFull
     private ComputePipeline? _sgemmFp8WPipeline;
     private ComputePipeline? _sgemmSiluGateF16Pipeline;
     private ComputePipeline? _sgemmSiluGateBf16WPipeline;
@@ -4609,6 +4610,25 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         Free(inputs);
     }
 
+    /// <inheritdoc />
+    public bool ComputesInFull(DType weights) => MinSubgroupSize >= 16 && (weights == DType.BFloat16 || IsQuantGemmDType(weights));
+
+    /// <inheritdoc />
+    public void SgemmFull(Tensor C, Tensor A, Tensor B, int M, int K, int N)
+    {
+        if (A.DType != DType.Float32 || !ComputesInFull(B.DType)) throw new NotSupportedException($"No product in full precision for {B.DType} weights and {A.DType} inputs.");
+        var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K };
+        if (B.DType == DType.BFloat16) DispatchTiled(_sgemmBf16WFullPipeline ??= new ComputePipeline(this, Shaders.SgemmBf16WFull, 3, pushConstantSize: sizeof(SgemmParams)), C, A, B, p);
+        else DispatchOrRecord(QuantGemmPipeline(QuantGemmKind.Sgemm, B.DType), [GetBuffer(A), GetBuffer(B), GetBuffer(C)], (p.M + 127u) / 128u, &p, (p.N + 255u) / 256u);
+    }
+
+    /// <inheritdoc />
+    public void AttentionFull(Tensor output, Tensor q, Tensor k, Tensor v, int qRows, int kRows, int heads)
+    {
+        if (MinSubgroupSize < 16) throw new NotSupportedException("The attention's sums need subgroups of 16.");
+        FlashAttention(output, q, k, v, qRows, kRows, heads, 128, flags: null);
+    }
+
     private struct AddNormHalfParams { public uint rows; public uint dim; public float eps; public uint gateOffset; public uint shiftOffset; public uint scaleOffset; }
 
     /// <inheritdoc />
@@ -6309,6 +6329,7 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         _halfInputsSigmoidGatePipeline?.Dispose();
         _addNormHalfPipeline?.Dispose();
         _sgemmBf16WPipeline?.Dispose();
+        _sgemmBf16WFullPipeline?.Dispose();
         _sgemmFp8WPipeline?.Dispose();
         foreach (var qp in _quantGemmPipelines.Values) qp.Dispose();
         _quantGemmPipelines.Clear();
