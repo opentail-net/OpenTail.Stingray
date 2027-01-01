@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Chatterbox;
 
@@ -47,13 +48,12 @@ public sealed class ChatterboxWeights : IDisposable
     public float[] WpeWeight { get; }                  // [MaxPositions, HiddenDim]
     public float[] OutputNormWeight { get; }
     public float[] OutputNormBias { get; }
-    public ChatterboxLinearTensor SpeechHead { get; }
-    public float[] SpeechHeadWeight => SpeechHead.GetOrDequantizeFloat();
-    public float[] SpeechHeadBias => SpeechHead.Bias;
+    public DenseMatrix SpeechHead { get; }             // [SpeechVocabSize, HiddenDim]
+    public float[] SpeechHeadBias { get; }
     public float[] SpkrEncWeight { get; }              // [HiddenDim, SpeakerEmbedSize]
     public float[] SpkrEncBias { get; }                // [HiddenDim]
 
-    public ChatterboxT3Layer[] Layers { get; }
+    public Gpt2Network Network { get; }
 
     public ChatterboxWeights(string t3Path, string? s3GenPath = null)
     {
@@ -91,18 +91,33 @@ public sealed class ChatterboxWeights : IDisposable
         WpeWeight = GetTensor("t3.wpe.weight");
         OutputNormWeight = GetTensor("t3.output_norm.weight");
         OutputNormBias = GetTensor("t3.output_norm.bias");
-        SpeechHead = new ChatterboxLinearTensor(T3Model, "t3.speech_head.weight", "t3.speech_head.bias", SpeechVocabSize, HiddenDim);
+        SpeechHead = DenseMatrix.FromFile(T3Model, "t3.speech_head.weight", SpeechVocabSize, HiddenDim);
+        SpeechHeadBias = GetTensor("t3.speech_head.bias");
         SpkrEncWeight = GetTensor("t3.cond.spkr_enc.weight");
         SpkrEncBias = GetTensor("t3.cond.spkr_enc.bias");
 
-        Layers = new ChatterboxT3Layer[NumLayers];
-        for (int i = 0; i < NumLayers; i++)
-            Layers[i] = new ChatterboxT3Layer(this, $"t3.blk.{i}");
+        Network = new Gpt2Network([.. Enumerable.Range(0, NumLayers).Select(Layer)], NumHeads, exactGelu: false);
 
         if (s3GenPath != null && File.Exists(s3GenPath))
         {
             S3GenModel = GgufModel.Open(s3GenPath);
         }
+    }
+
+    private Gpt2Layer Layer(int index)
+    {
+        string prefix = $"t3.blk.{index}.";
+        DenseMatrix Matrix(string name, int outDim, int inDim) => DenseMatrix.FromFile(T3Model, $"{prefix}{name}.weight", outDim, inDim);
+        float[] Vector(string name) => GetTensor(prefix + name);
+        return new Gpt2Layer
+        {
+            Norm1 = Vector("attn_norm.weight"), Norm1Bias = Vector("attn_norm.bias"),
+            Qkv = Matrix("attn_qkv", 3 * HiddenDim, HiddenDim), QkvBias = Vector("attn_qkv.bias"),
+            Mix = Matrix("attn_output", HiddenDim, HiddenDim), MixBias = Vector("attn_output.bias"),
+            Norm2 = Vector("ffn_norm.weight"), Norm2Bias = Vector("ffn_norm.bias"),
+            Up = Matrix("ffn_fc", IntermediateSize, HiddenDim), UpBias = Vector("ffn_fc.bias"),
+            Down = Matrix("ffn_proj", HiddenDim, IntermediateSize), DownBias = Vector("ffn_proj.bias"),
+        };
     }
 
     private int GetInt(string key, int fallback) =>
@@ -146,42 +161,5 @@ public sealed class ChatterboxWeights : IDisposable
     {
         S3GenModel?.Dispose();
         T3Model.Dispose();
-    }
-}
-
-/// <summary>One GPT2-medium transformer block's weights (pre-LN attn + pre-LN GELU MLP).</summary>
-public sealed class ChatterboxT3Layer
-{
-    public float[] AttnNormWeight { get; }
-    public float[] AttnNormBias { get; }
-    public ChatterboxLinearTensor AttnQkv { get; }
-    public float[] AttnQkvWeight => AttnQkv.GetOrDequantizeFloat();
-    public float[] AttnQkvBias => AttnQkv.Bias;
-
-    public ChatterboxLinearTensor AttnOutput { get; }
-    public float[] AttnOutputWeight => AttnOutput.GetOrDequantizeFloat();
-    public float[] AttnOutputBias => AttnOutput.Bias;
-
-    public float[] FfnNormWeight { get; }
-    public float[] FfnNormBias { get; }
-
-    public ChatterboxLinearTensor FfnFc { get; }
-    public float[] FfnFcWeight => FfnFc.GetOrDequantizeFloat();
-    public float[] FfnFcBias => FfnFc.Bias;
-
-    public ChatterboxLinearTensor FfnProj { get; }
-    public float[] FfnProjWeight => FfnProj.GetOrDequantizeFloat();
-    public float[] FfnProjBias => FfnProj.Bias;
-
-    public ChatterboxT3Layer(ChatterboxWeights w, string prefix)
-    {
-        AttnNormWeight = w.GetTensor($"{prefix}.attn_norm.weight");
-        AttnNormBias = w.GetTensor($"{prefix}.attn_norm.bias");
-        AttnQkv = new ChatterboxLinearTensor(w.T3Model, $"{prefix}.attn_qkv.weight", $"{prefix}.attn_qkv.bias", 3 * w.HiddenDim, w.HiddenDim);
-        AttnOutput = new ChatterboxLinearTensor(w.T3Model, $"{prefix}.attn_output.weight", $"{prefix}.attn_output.bias", w.HiddenDim, w.HiddenDim);
-        FfnNormWeight = w.GetTensor($"{prefix}.ffn_norm.weight");
-        FfnNormBias = w.GetTensor($"{prefix}.ffn_norm.bias");
-        FfnFc = new ChatterboxLinearTensor(w.T3Model, $"{prefix}.ffn_fc.weight", $"{prefix}.ffn_fc.bias", w.IntermediateSize, w.HiddenDim);
-        FfnProj = new ChatterboxLinearTensor(w.T3Model, $"{prefix}.ffn_proj.weight", $"{prefix}.ffn_proj.bias", w.HiddenDim, w.IntermediateSize);
     }
 }

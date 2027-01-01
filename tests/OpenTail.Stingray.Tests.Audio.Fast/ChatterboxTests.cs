@@ -100,4 +100,36 @@ public sealed class ChatterboxTests
         Assert.Equal((byte)'V', wav[10]);
         Assert.Equal((byte)'E', wav[11]);
     }
+
+    /// <summary>For the same random numbers the choice is the one that the definition gives: sort, cut at top-k, cut at top-p, and draw by token number.</summary>
+    [Theory]
+    [InlineData(0, 1f)]
+    [InlineData(40, 1f)]
+    [InlineData(0, 0.9f)]
+    [InlineData(100, 0.95f)]
+    public void Pick_IsTheChoiceOfTheDefinition(int topK, float topP)
+    {
+        var values = new Random(3);
+        for (int seed = 0; seed < 200; seed++)
+        {
+            var logits = new float[600];
+            for (int i = 0; i < logits.Length; i++) logits[i] = (float)(values.NextDouble() * 12 - 6);
+
+            int[] order = [.. Enumerable.Range(0, logits.Length).OrderByDescending(i => logits[i])];
+            if (topK > 0) order = order[..topK];
+            double all = order.Sum(i => Math.Exp(logits[i])), sum = 0;
+            var kept = new List<int>();
+            foreach (int i in order)
+            {
+                kept.Add(i);
+                sum += Math.Exp(logits[i]);
+                if (topP < 1f && sum / all > topP) break;
+            }
+            double aim = new Random(seed).NextDouble() * sum;
+            kept.Sort();
+            int expected = kept.First(i => (aim -= Math.Exp(logits[i])) <= 0);
+
+            Assert.Equal(expected, ChatterboxAcousticLm.Pick(logits, topK, topP, new Random(seed)));
+        }
+    }
 }

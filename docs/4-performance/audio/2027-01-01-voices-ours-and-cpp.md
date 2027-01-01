@@ -12,7 +12,7 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | VibeVoice 1.5B, Q8_0 | 2.24 | 4.76 and 4.24 | **ours, 1.9 to 2.1 times** | audio.cpp | 17.8 s for 3.73 s, 20.9 s for 4.93 s (seed 1); both clips have wrong words |
 | Fish Speech S2 Pro, Q8_0 | 5.5 | 9.1 | **ours, 1.7 times** | s2.cpp | 36.0 s for 3.95 s, one sentence |
 | MeloTTS | 0.37 to 0.39 (2027-01-01) | 0.63 and 0.60 | no fair comparison | CrispASR | 1.6 s for 2.53 s, 1.4 s for 2.40 s; both clips are noise, and its model is English v2 while ours is zh_en |
-| Chatterbox Turbo, Q4_K | 1.67 to 1.75 and 1.50 (2027-01-01) | 1.9 to 2.4 and 1.76 to 1.79 | **ours, 1.2 to 1.4 times** | CrispASR | 7.6 to 9.5 s for 4.00 s, 8.1 to 8.2 s for 4.60 s |
+| Chatterbox Turbo, Q4_K | **1.26 to 1.30 and 1.18 to 1.20** (2027-01-01; 1.57 to 1.67 and 1.44 to 1.50 that morning) | 1.9 to 2.4 and 1.76 to 1.79 | **ours, about 1.5 times** | CrispASR | 7.6 to 9.5 s for 4.00 s, 8.1 to 8.2 s for 4.60 s |
 | OmniVoice | 3.4 to 3.7 | 4.84 and 4.78 | **ours, 1.3 to 1.4 times** | audio.cpp | 16.3 s and 16.1 s for 3.36 s, one sentence, seeds 21 and 42 |
 | VibeVoice 7B, Q8_0 | 7.1 | 9.89 | **ours, 1.4 times** | audio.cpp | 64.6 s for 6.53 s (seed 1), one sentence, its first words wrong |
 | VoxCPM2, Q8_0 | 2.5 to 2.9 | 3.04 and 3.03 | level, ours slightly ahead | audio.cpp | 12.6 s for 4.16 s, 13.1 s for 4.32 s |
@@ -58,7 +58,9 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
     could be shown to speak as well, so full precision stays the default. [All of it](../../3-product-and-runtime/2026-12-18-bark-tts-plan.md#speed-pass-2027-01-01).
   - [x] **Kyutai** (2027-01-01): 2.66 to **2.16** and 2.68 to **2.33** s per second of speech, the sound files the same byte for byte, memory level at 6.1 to 6.2 GB.
     Its small network runs 32 times a frame and reads 2.7 GB for it, so the speed of the memory limits the rest. [Stages and the 8-bit mode](../../done/2026-12-18-kyutai-tts-plan.md#second-performance-pass-2027-01-01). No C++ time yet.
-  - [ ] **Chatterbox Turbo**: matrices compressed already; pool not kept awake.
+  - [x] **Chatterbox Turbo** (2027-01-01): 1.57 to 1.67 to **1.26 to 1.30** and 1.44 to 1.50 to **1.18 to 1.20** (three rounds, old and new in turn), memory level at 1.5 to 1.7 GB. Its GPT-2 is the shared one now and reads the 4-bit matrices where
+    they lie in the file; the choice of a token sorts once instead of twice. Writing the codes went from 2.4 to 2.9 s to 1.6 to 1.7 s; the sound takes 2.5 to 2.6 s as before. Of 16 clips each (seeds 1 to 8) Whisper base read all back word for word before and after; naturalness 3.73 and 3.65 of 5, within the spread
+    between seeds (0.4 to 0.5). Not done: the first 376 rows of every prompt, the built-in voice, are always the same. Kept between sentences they would save a server most of 0.55 s a sentence, for about 75 MB.
   - [ ] **VoxCPM2**: its residual network reads 8 bits in place; the step projection is in floats; pool not kept awake in either.
   - [ ] **MusicGen and AudioGen** (music and sounds, one shared network): floats, pool not kept awake. No checkpoint found in the model folders.
   - Not of this shape: Orpheus, NeuTTS, Qwen3-TTS, Higgs and VibeVoice write with the main engine, which does both already; Kokoro, Piper and MeloTTS do not write step by step.

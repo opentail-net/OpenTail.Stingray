@@ -1,6 +1,5 @@
 using System.Numerics.Tensors;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Chatterbox;
 
@@ -66,7 +65,7 @@ public sealed class ChatterboxAcousticLm : IDisposable
     {
         if (_weights is { } w)
         {
-            foreach (var tok in GenerateRealStream(w, textTokens, temperature, maxTokens, _rng))
+            foreach (var tok in Write(w, textTokens, temperature, maxTokens, _rng))
                 yield return tok;
             yield break;
         }
@@ -76,652 +75,101 @@ public sealed class ChatterboxAcousticLm : IDisposable
     }
 
     // -----------------------------------------------------------------------
-    // Reusable Zero-Alloc Workspace for Transformer Decode Step
-    // -----------------------------------------------------------------------
-
-    private sealed class T3Workspace
-    {
-        public readonly float[] Hidden;
-        public readonly float[] AttnNormed;
-        public readonly float[] Qkv;
-        public readonly float[] Context;
-        public readonly float[] AttnOut;
-        public readonly float[] FfnNormed;
-        public readonly float[] Fc;
-        public readonly float[] Proj;
-        public readonly float[] FinalHidden;
-        public readonly float[] Logits;
-        public readonly float[] Scores;
-        public readonly (float val, int idx)[] TopKIndexBuf;
-        public readonly double[] ExpVals;
-
-        public T3Workspace(int hiddenDim, int intermediateSize, int vocabSize, int maxPositions)
-        {
-            Hidden = new float[hiddenDim];
-            AttnNormed = new float[hiddenDim];
-            Qkv = new float[3 * hiddenDim];
-            Context = new float[hiddenDim];
-            AttnOut = new float[hiddenDim];
-            FfnNormed = new float[hiddenDim];
-            Fc = new float[intermediateSize];
-            Proj = new float[hiddenDim];
-            FinalHidden = new float[hiddenDim];
-            Logits = new float[vocabSize];
-            Scores = new float[maxPositions];
-            TopKIndexBuf = new (float val, int idx)[vocabSize];
-            ExpVals = new double[vocabSize];
-        }
-    }
-
-    // -----------------------------------------------------------------------
     // Real T3 GPT2 inference (inference_turbo)
     // -----------------------------------------------------------------------
 
-    private IEnumerable<int> GenerateRealStream(ChatterboxWeights w, int[] textTokens, float temperature, int maxTokens, Random rng)
+    private List<int> GenerateReal(ChatterboxWeights w, ReadOnlySpan<int> textTokens, float temperature, int maxTokens, Random rng) =>
+        [w.StartSpeechToken, .. Write(w, textTokens.ToArray(), temperature, maxTokens, rng), w.StopSpeechToken];
+
+    /// <summary>The speech tokens, one after the other, until the network ends or there are <paramref name="maxTokens"/> of them.</summary>
+    private IEnumerable<int> Write(ChatterboxWeights w, int[] textTokens, float temperature, int maxTokens, Random rng)
     {
-        int startSpeech = w.StartSpeechToken;
-        int stopSpeech = w.StopSpeechToken;
+        int width = w.HiddenDim;
+        float[] x = Prompt(w, textTokens);
+        int position = x.Length / width;
+        HeadKvCache[] cache = w.Network.NewCache(position + maxTokens);
+        x = w.Network.Run(x, position, from: position - 1, cache);
 
-        var condEmbeds = new List<float[]>(1 + w.SpeechCondPromptLen);
-        float[] speakerEmb = w.SpeakerEmbedding ?? new float[w.SpeakerEmbedSize];
-        condEmbeds.Add(Linear(speakerEmb, w.SpkrEncWeight, w.SpkrEncBias, w.SpeakerEmbedSize, w.HiddenDim));
-
-        if (w.SpeechPromptTokens is { } promptTokens)
+        var written = new List<int>();
+        while (written.Count < maxTokens)
         {
-            foreach (int tok in promptTokens)
-                condEmbeds.Add(EmbedRow(w.SpeechEmbWeight, tok, w.HiddenDim));
-        }
-
-        var chunk = new List<float[]>(condEmbeds.Count + textTokens.Length + 1);
-        chunk.AddRange(condEmbeds);
-        foreach (int tok in textTokens)
-            chunk.Add(EmbedRow(w.TextEmbWeight, tok, w.HiddenDim));
-
-        chunk.Add(EmbedRow(w.SpeechEmbWeight, startSpeech, w.HiddenDim));
-
-        int maxPositions = chunk.Count + maxTokens + 16;
-        var kCacheFlat = new float[w.NumLayers][];
-        var vCacheFlat = new float[w.NumLayers][];
-        for (int l = 0; l < w.NumLayers; l++)
-        {
-            kCacheFlat[l] = new float[maxPositions * w.HiddenDim];
-            vCacheFlat[l] = new float[maxPositions * w.HiddenDim];
-        }
-
-        var workspace = new T3Workspace(w.HiddenDim, w.IntermediateSize, w.SpeechVocabSize, maxPositions);
-
-        float[][] hidden = ProcessChunk(w, chunk.ToArray(), startPos: 0, kCacheFlat, vCacheFlat);
-        int pos = chunk.Count;
-
-        var speechTokens = new List<int>();
-        float[] lastHidden = hidden[^1];
-        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, rng, workspace);
-        if (nextToken != stopSpeech)
-        {
-            speechTokens.Add(nextToken);
-            yield return nextToken;
-        }
-
-        for (int step = 1; step < maxTokens; step++)
-        {
-            if (nextToken == stopSpeech) break;
-
-            DecodeStep(w, nextToken, pos, kCacheFlat, vCacheFlat, workspace);
-            pos++;
-
-            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, rng, workspace);
-            if (nextToken == stopSpeech) break;
-            speechTokens.Add(nextToken);
-            yield return nextToken;
-        }
-    }
-
-    private List<int> GenerateReal(ChatterboxWeights w, ReadOnlySpan<int> textTokens, float temperature, int maxTokens, Random rng)
-    {
-        int startSpeech = w.StartSpeechToken;
-        int stopSpeech = w.StopSpeechToken;
-
-        // --- Assemble conditioning embeds: [spkr_proj(1), speech_emb(prompt_tokens)(SpeechCondPromptLen)] ---
-        var condEmbeds = new List<float[]>(1 + w.SpeechCondPromptLen);
-        float[] speakerEmb = w.SpeakerEmbedding ?? new float[w.SpeakerEmbedSize];
-        condEmbeds.Add(Linear(speakerEmb, w.SpkrEncWeight, w.SpkrEncBias, w.SpeakerEmbedSize, w.HiddenDim));
-
-        if (w.SpeechPromptTokens is { } promptTokens)
-        {
-            foreach (int tok in promptTokens)
-                condEmbeds.Add(EmbedRow(w.SpeechEmbWeight, tok, w.HiddenDim));
-        }
-
-        // --- Text embeds ---
-        var chunk = new List<float[]>(condEmbeds.Count + textTokens.Length + 1);
-        chunk.AddRange(condEmbeds);
-        foreach (int tok in textTokens)
-            chunk.Add(EmbedRow(w.TextEmbWeight, tok, w.HiddenDim));
-
-        // --- Initial speech token (BOS = start_speech_token) ---
-        chunk.Add(EmbedRow(w.SpeechEmbWeight, startSpeech, w.HiddenDim));
-
-        int maxPositions = chunk.Count + maxTokens + 16;
-        var kCacheFlat = new float[w.NumLayers][];
-        var vCacheFlat = new float[w.NumLayers][];
-        for (int l = 0; l < w.NumLayers; l++)
-        {
-            kCacheFlat[l] = new float[maxPositions * w.HiddenDim];
-            vCacheFlat[l] = new float[maxPositions * w.HiddenDim];
-        }
-
-        var workspace = new T3Workspace(w.HiddenDim, w.IntermediateSize, w.SpeechVocabSize, maxPositions);
-
-        // Prefill: process the whole [cond, text, BOS] chunk at once.
-        float[][] hidden = ProcessChunk(w, chunk.ToArray(), startPos: 0, kCacheFlat, vCacheFlat);
-        int pos = chunk.Count;
-
-        var speechTokens = new List<int>();
-        float[] lastHidden = hidden[^1];
-        int nextToken = SampleNext(w, lastHidden, speechTokens, temperature, rng, workspace);
-        speechTokens.Add(nextToken);
-
-        for (int step = 1; step < maxTokens; step++)
-        {
-            if (nextToken == stopSpeech) break;
-
-            DecodeStep(w, nextToken, pos, kCacheFlat, vCacheFlat, workspace);
-            pos++;
-
-            nextToken = SampleNext(w, workspace.FinalHidden, speechTokens, temperature, rng, workspace);
-            speechTokens.Add(nextToken);
-        }
-
-        // Drop a trailing EOS if present (matches inference_turbo's post-processing).
-        if (speechTokens.Count > 0 && speechTokens[^1] == stopSpeech)
-            speechTokens.RemoveAt(speechTokens.Count - 1);
-
-        var result = new List<int>(speechTokens.Count + 2) { startSpeech };
-        result.AddRange(speechTokens);
-        result.Add(stopSpeech);
-        return result;
-    }
-
-    /// <summary>
-    /// High-performance zero-allocation single-token decode step.
-    /// Computes transformer layer transformations in-place, writes directly to flat KV cache,
-    /// and populates workspace.FinalHidden for logits sampling.
-    /// </summary>
-    private static unsafe void DecodeStep(
-        ChatterboxWeights w,
-        int token,
-        int pos,
-        float[][] kCacheFlat,
-        float[][] vCacheFlat,
-        T3Workspace ws)
-    {
-        int dim = w.HiddenDim;
-        int intermediateSize = w.IntermediateSize;
-        float scale = 1f / MathF.Sqrt(HeadDim);
-
-        fixed (float* speechEmb = w.SpeechEmbWeight, wpe = w.WpeWeight, hidden = ws.Hidden,
-                      attnNormed = ws.AttnNormed, qkv = ws.Qkv, ctxBase = ws.Context,
-                      attnOut = ws.AttnOut, ffnNormed = ws.FfnNormed, fc = ws.Fc,
-                      proj = ws.Proj, finalHidden = ws.FinalHidden, scores = ws.Scores)
-        {
-            // 1. Initial embedding: hidden = speech_emb[token] + wpe[pos]
-            float* embRow = speechEmb + (long)token * dim;
-            float* wpeRow = wpe + (long)pos * dim;
-            TensorPrimitives.Add(new ReadOnlySpan<float>(embRow, dim), new ReadOnlySpan<float>(wpeRow, dim), new Span<float>(hidden, dim));
-
-            int availableKeys = pos + 1;
-
-            // 2. Transformer layers
-            for (int l = 0; l < w.NumLayers; l++)
+            if (written.Count > 0)
             {
-                var layer = w.Layers[l];
-                fixed (float* kFlat = kCacheFlat[l], vFlat = vCacheFlat[l],
-                              anw = layer.AttnNormWeight, anb = layer.AttnNormBias,
-                              fnw = layer.FfnNormWeight, fnb = layer.FfnNormBias)
-                {
-                    // --- Self-Attention ---
-                    SimdKernels.LayerNorm(attnNormed, hidden, anw, anb, dim, 1e-5f);
-                    layer.AttnQkv.MatVec(qkv, attnNormed);
-
-                    float* qPtr = qkv;
-                    float* kDest = kFlat + (long)pos * dim;
-                    float* vDest = vFlat + (long)pos * dim;
-                    UnsafeCopy(qkv + dim, kDest, dim);
-                    UnsafeCopy(qkv + 2 * dim, vDest, dim);
-
-                    // Attention context per head
-                    for (int h = 0; h < NumHeads; h++)
-                    {
-                        int hOff = h * HeadDim;
-                        float* qHead = qPtr + hOff;
-                        float* cHead = ctxBase + hOff;
-
-                        for (int t = 0; t < availableKeys; t++)
-                        {
-                            float* kt = kFlat + (long)t * dim + hOff;
-                            scores[t] = SimdKernels.DotF32(qHead, kt, HeadDim) * scale;
-                        }
-
-                        SoftmaxInPlace(new Span<float>(scores, availableKeys));
-
-                        if (HeadDim == 64 && Avx.IsSupported && Fma.IsSupported)
-                        {
-                            var c0 = Vector256<float>.Zero;
-                            var c1 = Vector256<float>.Zero;
-                            var c2 = Vector256<float>.Zero;
-                            var c3 = Vector256<float>.Zero;
-                            var c4 = Vector256<float>.Zero;
-                            var c5 = Vector256<float>.Zero;
-                            var c6 = Vector256<float>.Zero;
-                            var c7 = Vector256<float>.Zero;
-
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                float p = scores[t];
-                                if (p == 0f) continue;
-                                var pVec = Vector256.Create(p);
-                                float* vRow = vFlat + (long)t * dim + hOff;
-                                c0 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow), c0);
-                                c1 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 8), c1);
-                                c2 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 16), c2);
-                                c3 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 24), c3);
-                                c4 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 32), c4);
-                                c5 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 40), c5);
-                                c6 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 48), c6);
-                                c7 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 56), c7);
-                            }
-
-                            Avx.Store(cHead, c0);
-                            Avx.Store(cHead + 8, c1);
-                            Avx.Store(cHead + 16, c2);
-                            Avx.Store(cHead + 24, c3);
-                            Avx.Store(cHead + 32, c4);
-                            Avx.Store(cHead + 40, c5);
-                            Avx.Store(cHead + 48, c6);
-                            Avx.Store(cHead + 56, c7);
-                        }
-                        else
-                        {
-                            for (int d = 0; d < HeadDim; d++) cHead[d] = 0f;
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                float p = scores[t];
-                                if (p == 0f) continue;
-                                float* vRow = vFlat + (long)t * dim + hOff;
-                                for (int d = 0; d < HeadDim; d++) cHead[d] += p * vRow[d];
-                            }
-                        }
-                    }
-
-                    // Attn output + residual
-                    layer.AttnOutput.MatVec(attnOut, ctxBase);
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(hidden, dim), new ReadOnlySpan<float>(attnOut, dim), new Span<float>(hidden, dim));
-
-                    // --- MLP Block ---
-                    SimdKernels.LayerNorm(ffnNormed, hidden, fnw, fnb, dim, 1e-5f);
-                    layer.FfnFc.MatVec(fc, ffnNormed);
-                    SimdKernels.GeluInPlace(fc, intermediateSize);
-                    layer.FfnProj.MatVec(proj, fc);
-                    TensorPrimitives.Add(new ReadOnlySpan<float>(hidden, dim), new ReadOnlySpan<float>(proj, dim), new Span<float>(hidden, dim));
-                }
+                w.SpeechEmbWeight.AsSpan(written[^1] * width, width).CopyTo(x);
+                AddPosition(w, x, position++);
+                w.Network.Step(x, cache);
             }
-
-            // 3. Final Output LayerNorm
-            fixed (float* onw = w.OutputNormWeight, onb = w.OutputNormBias)
-            {
-                SimdKernels.LayerNorm(finalHidden, hidden, onw, onb, dim, 1e-5f);
-            }
+            int token = Choose(w, x, written, temperature, rng);
+            if (token == w.StopSpeechToken) yield break;
+            written.Add(token);
+            yield return token;
         }
     }
 
-    private static unsafe void UnsafeCopy(float* src, float* dst, int count)
+    /// <summary>The speaker, the tokens of the reference clip, the text and the start of the speech, each with its position: [rows, width].</summary>
+    private static float[] Prompt(ChatterboxWeights w, int[] textTokens)
     {
-        Buffer.MemoryCopy(src, dst, (long)count * sizeof(float), (long)count * sizeof(float));
+        int width = w.HiddenDim;
+        int[] clip = w.SpeechPromptTokens ?? [];
+        var x = new float[(1 + clip.Length + textTokens.Length + 1) * width];
+        DenseKernels.Linear(w.SpeakerEmbedding ?? new float[w.SpeakerEmbedSize], w.SpkrEncWeight, w.SpkrEncBias, w.SpeakerEmbedSize, width).CopyTo(x, 0);
+        int row = 1;
+        foreach (int token in clip) Embed(w.SpeechEmbWeight, token);
+        foreach (int token in textTokens) Embed(w.TextEmbWeight, token);
+        Embed(w.SpeechEmbWeight, w.StartSpeechToken);
+        for (int i = 0; i < row; i++) AddPosition(w, x.AsSpan(i * width, width), i);
+        return x;
+
+        void Embed(float[] table, int token) => table.AsSpan(token * width, width).CopyTo(x.AsSpan(row++ * width));
     }
 
-    private int SampleNext(ChatterboxWeights w, float[] hidden, List<int> historySoFar, float temperature, Random rng, T3Workspace? ws = null)
+    private static void AddPosition(ChatterboxWeights w, Span<float> x, int position) => TensorPrimitives.Add(x, w.WpeWeight.AsSpan(position * x.Length, x.Length), x);
+
+    /// <summary>The next token: repetition penalty, temperature, <see cref="Pick"/>.</summary>
+    private int Choose(ChatterboxWeights w, float[] hidden, List<int> written, float temperature, Random rng)
     {
-        float[] logits = ws?.Logits ?? new float[w.SpeechVocabSize];
-        unsafe
+        var normed = new float[hidden.Length];
+        Gpt2Network.Norm(hidden, w.OutputNormWeight, w.OutputNormBias, normed);
+        float[] logits = w.SpeechHead.Apply(normed);
+        TensorPrimitives.Add(logits, w.SpeechHeadBias, logits);
+        ApplyRepetitionPenalty(logits, written, RepetitionPenalty);
+        if (temperature > 0f) TensorPrimitives.Divide(logits, temperature, logits);
+        return Pick(logits, TopK, TopP, rng);
+    }
+
+    /// <summary>One token by chance, from the <paramref name="topK"/> most likely (0: all) and of these the fewest that make up more than <paramref name="topP"/> of their probability.</summary>
+    internal static int Pick(float[] logits, int topK, float topP, Random rng)
+    {
+        // The most likely first: one sort of plain numbers serves both limits.
+        int[] tokens = [.. Enumerable.Range(0, logits.Length)];
+        var order = new float[logits.Length];
+        TensorPrimitives.Negate(logits, order);
+        Array.Sort(order, tokens);
+        int count = topK > 0 ? Math.Min(topK, tokens.Length) : tokens.Length;
+        var weights = new double[count];
+        double sum = 0;
+        for (int i = 0; i < count; i++) sum += weights[i] = Math.Exp((double)order[0] - order[i]);
+        double kept = 0;
+        for (int i = 0; i < count; i++)
         {
-            fixed (float* lp = logits, hp = hidden)
-            {
-                w.SpeechHead.MatVec(lp, hp);
-            }
+            kept += weights[i];
+            if (topP < 1f && kept / sum > topP) count = i + 1;
         }
 
-        // Repetition penalty -> Temperature -> top-k -> top-p
-        ApplyRepetitionPenalty(logits, historySoFar, RepetitionPenalty);
-        ApplyTemperature(logits, temperature);
-        ApplyTopK(logits, TopK, ws?.TopKIndexBuf);
-        ApplyTopP(logits, TopP, ws?.TopKIndexBuf, ws?.ExpVals);
-
-        return SampleFromLogits(logits, rng, ws?.ExpVals);
-    }
-
-    private static void ApplyTemperature(float[] logits, float temperature)
-    {
-        if (temperature is <= 0f or 1f) return;
-        for (int i = 0; i < logits.Length; i++) logits[i] /= temperature;
-    }
-
-    private static void ApplyTopK(float[] logits, int topK, (float val, int idx)[]? buffer = null)
-    {
-        if (topK <= 0 || topK >= logits.Length) return;
-        var indexed = buffer ?? new (float val, int idx)[logits.Length];
-        for (int i = 0; i < logits.Length; i++) indexed[i] = (logits[i], i);
-        Array.Sort(indexed, 0, logits.Length, Comparer<(float val, int idx)>.Create((a, b) => b.val.CompareTo(a.val)));
-        for (int i = topK; i < indexed.Length; i++) logits[indexed[i].idx] = float.NegativeInfinity;
-    }
-
-    private static void ApplyTopP(float[] logits, float topP, (float val, int idx)[]? idxBuffer = null, double[]? expBuffer = null)
-    {
-        if (topP >= 1f) return;
-        int n = logits.Length;
-        var indexed = idxBuffer ?? new (float val, int idx)[n];
-        for (int i = 0; i < n; i++) indexed[i] = (logits[i], i);
-        Array.Sort(indexed, 0, n, Comparer<(float val, int idx)>.Create((a, b) => b.val.CompareTo(a.val)));
-
-        float max = indexed[0].val;
-        if (float.IsNegativeInfinity(max)) return;
-        double sumExp = 0;
-        var expVals = expBuffer ?? new double[n];
-        for (int i = 0; i < n; i++)
-        {
-            expVals[i] = float.IsNegativeInfinity(indexed[i].val) ? 0.0 : Math.Exp(indexed[i].val - max);
-            sumExp += expVals[i];
-        }
-
-        double cumulative = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double prob = expVals[i] / sumExp;
-            cumulative += prob;
-            if (cumulative > topP)
-            {
-                for (int j = i + 1; j < n; j++) logits[indexed[j].idx] = float.NegativeInfinity;
-                break;
-            }
-        }
+        // By token, so that the same random number means the same choice whatever the order of two near equals.
+        Array.Sort(tokens, weights, 0, count);
+        double aim = rng.NextDouble() * kept;
+        for (int i = 0; i < count; i++)
+            if ((aim -= weights[i]) <= 0) return tokens[i];
+        return tokens[count - 1];
     }
 
     private static void ApplyRepetitionPenalty(float[] logits, List<int> history, float penalty)
     {
-        if (penalty is <= 0f or 1f || history.Count == 0) return;
-        Span<ulong> bitset = stackalloc ulong[(logits.Length + 63) / 64];
-        bitset.Clear();
-        for (int i = 0; i < history.Count; i++)
-        {
-            int token = history[i];
-            if ((uint)token < (uint)logits.Length)
-            {
-                int wordIdx = token >> 6;
-                ulong bit = 1UL << (token & 63);
-                if ((bitset[wordIdx] & bit) == 0)
-                {
-                    bitset[wordIdx] |= bit;
-                    if (logits[token] > 0) logits[token] /= penalty;
-                    else logits[token] *= penalty;
-                }
-            }
-        }
-    }
-
-    private static int SampleFromLogits(float[] logits, Random rng, double[]? expBuffer = null)
-    {
-        float maxLogit = float.NegativeInfinity;
-        for (int i = 0; i < logits.Length; i++)
-            if (logits[i] > maxLogit) maxLogit = logits[i];
-
-        if (float.IsNegativeInfinity(maxLogit)) return 0;
-
-        double sum = 0;
-        var probs = expBuffer ?? new double[logits.Length];
-        for (int i = 0; i < logits.Length; i++)
-        {
-            if (float.IsNegativeInfinity(logits[i]))
-            {
-                probs[i] = 0.0;
-                continue;
-            }
-            double exp = Math.Exp(logits[i] - maxLogit);
-            probs[i] = exp;
-            sum += exp;
-        }
-
-        if (sum <= 0) return 0;
-
-        double r = rng.NextDouble() * sum;
-        double acc = 0;
-        for (int i = 0; i < probs.Length; i++)
-        {
-            acc += probs[i];
-            if (r <= acc) return i;
-        }
-        return logits.Length - 1;
-    }
-
-    /// <summary>
-    /// Runs the GPT2 body over a chunk of already-embedded positions (prefill),
-    /// appending this chunk's K/V to the running flat cache and returning each
-    /// position's post-final-LayerNorm hidden state (t3.output_norm, i.e. GPT2Model's ln_f).
-    /// </summary>
-    private static unsafe float[][] ProcessChunk(
-        ChatterboxWeights w,
-        float[][] chunkEmbeds,
-        int startPos,
-        float[][] kCacheFlat,
-        float[][] vCacheFlat)
-    {
-        int n = chunkEmbeds.Length;
-        int dim = w.HiddenDim;
-
-        // hidden_states = inputs_embeds + wpe[position]  (GPT2Model.forward)
-        var hidden = new float[n][];
-        for (int i = 0; i < n; i++)
-        {
-            var h = new float[dim];
-            int posRow = (startPos + i) * dim;
-            TensorPrimitives.Add(chunkEmbeds[i], w.WpeWeight.AsSpan(posRow, dim), h);
-            hidden[i] = h;
-        }
-
-        for (int l = 0; l < w.NumLayers; l++)
-        {
-            var layer = w.Layers[l];
-            float[] kFlat = kCacheFlat[l];
-            float[] vFlat = vCacheFlat[l];
-
-            // --- Self-attention block ---
-            var attnNormed = new float[n][];
-            for (int i = 0; i < n; i++)
-                attnNormed[i] = LayerNorm(hidden[i], layer.AttnNormWeight, layer.AttnNormBias);
-            var qkvAll = LinearBatched(attnNormed, layer.AttnQkv);
-
-            for (int i = 0; i < n; i++)
-            {
-                int pos = startPos + i;
-                Array.Copy(qkvAll[i], dim, kFlat, (long)pos * dim, dim);
-                Array.Copy(qkvAll[i], 2 * dim, vFlat, (long)pos * dim, dim);
-            }
-
-            var contexts = new float[n][];
-            float scale = 1f / MathF.Sqrt(HeadDim);
-
-            Parallel.For(0, n, i =>
-            {
-                int selfCachePos = startPos + i;
-                int availableKeys = selfCachePos + 1;
-                var q = qkvAll[i];
-                var context = new float[dim];
-                var scores = new float[availableKeys];
-
-                fixed (float* qp = q, ctxBase = context, sp = scores, kF = kFlat, vF = vFlat)
-                {
-                    for (int h = 0; h < NumHeads; h++)
-                    {
-                        int hOff = h * HeadDim;
-                        float* qHead = qp + hOff;
-                        float* cHead = ctxBase + hOff;
-
-                        for (int t = 0; t < availableKeys; t++)
-                        {
-                            float* kt = kF + (long)t * dim + hOff;
-                            sp[t] = SimdKernels.DotF32(qHead, kt, HeadDim) * scale;
-                        }
-
-                        SoftmaxInPlace(new Span<float>(sp, availableKeys));
-
-                        if (HeadDim == 64 && Avx.IsSupported && Fma.IsSupported)
-                        {
-                            var c0 = Vector256<float>.Zero;
-                            var c1 = Vector256<float>.Zero;
-                            var c2 = Vector256<float>.Zero;
-                            var c3 = Vector256<float>.Zero;
-                            var c4 = Vector256<float>.Zero;
-                            var c5 = Vector256<float>.Zero;
-                            var c6 = Vector256<float>.Zero;
-                            var c7 = Vector256<float>.Zero;
-
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                float p = sp[t];
-                                if (p == 0f) continue;
-                                var pVec = Vector256.Create(p);
-                                float* vRow = vF + (long)t * dim + hOff;
-                                c0 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow), c0);
-                                c1 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 8), c1);
-                                c2 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 16), c2);
-                                c3 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 24), c3);
-                                c4 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 32), c4);
-                                c5 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 40), c5);
-                                c6 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 48), c6);
-                                c7 = Fma.MultiplyAdd(pVec, Avx.LoadVector256(vRow + 56), c7);
-                            }
-
-                            Avx.Store(cHead, c0);
-                            Avx.Store(cHead + 8, c1);
-                            Avx.Store(cHead + 16, c2);
-                            Avx.Store(cHead + 24, c3);
-                            Avx.Store(cHead + 32, c4);
-                            Avx.Store(cHead + 40, c5);
-                            Avx.Store(cHead + 48, c6);
-                            Avx.Store(cHead + 56, c7);
-                        }
-                        else
-                        {
-                            for (int d = 0; d < HeadDim; d++) cHead[d] = 0f;
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                float p = sp[t];
-                                if (p == 0f) continue;
-                                float* vRow = vF + (long)t * dim + hOff;
-                                for (int d = 0; d < HeadDim; d++) cHead[d] += p * vRow[d];
-                            }
-                        }
-                    }
-                }
-                contexts[i] = context;
-            });
-
-            var attnOut = LinearBatched(contexts, layer.AttnOutput);
-
-            for (int i = 0; i < n; i++)
-                TensorPrimitives.Add(hidden[i], attnOut[i], hidden[i]);
-
-            // --- MLP block ---
-            var ffnNormed = new float[n][];
-            for (int i = 0; i < n; i++)
-                ffnNormed[i] = LayerNorm(hidden[i], layer.FfnNormWeight, layer.FfnNormBias);
-            var fcAll = LinearBatched(ffnNormed, layer.FfnFc);
-            for (int i = 0; i < n; i++)
-            {
-                fixed (float* fcp = fcAll[i])
-                {
-                    SimdKernels.GeluInPlace(fcp, w.IntermediateSize);
-                }
-            }
-            var projAll = LinearBatched(fcAll, layer.FfnProj);
-            for (int i = 0; i < n; i++)
-                TensorPrimitives.Add(hidden[i], projAll[i], hidden[i]);
-        }
-
-        // Final LayerNorm (ln_f / t3.output_norm).
-        var result = new float[n][];
-        for (int i = 0; i < n; i++)
-            result[i] = LayerNorm(hidden[i], w.OutputNormWeight, w.OutputNormBias);
-        return result;
-    }
-
-    private static float[] EmbedRow(float[] table, int index, int dim)
-    {
-        var row = new float[dim];
-        Array.Copy(table, (long)index * dim, row, 0, dim);
-        return row;
-    }
-
-    private static unsafe float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* w = weight, x = input, y = output, b = bias)
-        {
-            SimdKernels.MatVecF32(y, w, b, x, outDim, inDim);
-        }
-        return output;
-    }
-
-    private static unsafe float[][] LinearBatched(float[][] inputs, ChatterboxLinearTensor linear)
-    {
-        int n = inputs.Length;
-        int outDim = linear.OutFeatures;
-        if (n == 1)
-        {
-            var singleOut = new float[outDim];
-            fixed (float* x = inputs[0], y = singleOut)
-            {
-                linear.MatVec(y, x);
-            }
-            return [singleOut];
-        }
-
-        var outputs = new float[n][];
-        for (int i = 0; i < n; i++) outputs[i] = new float[outDim];
-
-        Parallel.For(0, n, i =>
-        {
-            fixed (float* x = inputs[i], y = outputs[i])
-            {
-                linear.MatVec(y, x);
-            }
-        });
-
-        return outputs;
-    }
-
-    private static unsafe float[] LayerNorm(float[] x, float[] weight, float[] bias, float eps = 1e-5f)
-    {
-        var output = new float[x.Length];
-        fixed (float* xp = x, wp = weight, bp = bias, op = output)
-        {
-            SimdKernels.LayerNorm(op, xp, wp, bp, x.Length, eps);
-        }
-        return output;
-    }
-
-    /// <summary>float-only (no double promotion) in-place softmax over Span.</summary>
-    private static void SoftmaxInPlace(Span<float> scores)
-    {
-        float max = float.NegativeInfinity;
-        for (int i = 0; i < scores.Length; i++) if (scores[i] > max) max = scores[i];
-        float sum = 0f;
-        for (int i = 0; i < scores.Length; i++)
-        {
-            float e = MathF.Exp(scores[i] - max);
-            scores[i] = e;
-            sum += e;
-        }
-        float invSum = 1f / sum;
-        for (int i = 0; i < scores.Length; i++) scores[i] *= invSum;
+        if (penalty is <= 0f or 1f) return;
+        foreach (int token in history.Distinct())
+            if (logits[token] > 0) logits[token] /= penalty;
+            else logits[token] *= penalty;
     }
 
     // -----------------------------------------------------------------------
