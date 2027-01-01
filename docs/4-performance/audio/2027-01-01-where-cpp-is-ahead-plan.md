@@ -4,7 +4,10 @@ Owner, 2027-01-01: "that's a plan for us to improve on". The figures come from t
 
 ## 1. Slower than C++
 
-- [ ] 1.1 **Citrinet** (audio.cpp, 1.7 to 1.9 times as fast; 87 words off in both). Found by reading: the spectrum is made on one thread, and the convolutions along time go value by value. MarbleNet uses the same code and should gain as well.
+- [x] 1.1 **Citrinet** (done 2027-01-01): **about four times as fast as audio.cpp now**, where it took 1.7 to 1.9 times as long before. Whole runs in turn, three rounds, while other work ran (provisional): 483 s of readers in 1.5 to 2.4 s (before 15.6 to 16.2 s, audio.cpp 9.0 to 9.7 s), 644 s of a meeting in 3.1 to 3.4 s (before 22.1 to 23.2 s, audio.cpp 9.4 to 13.3 s). The words are those of before on both, and on the readers those of audio.cpp too.
+  - The network: 14.9 to 22.4 s before, 1.3 to 2.0 s after. All parts of a step now take 48 frames at once through the packed matrix product; before, every convolution went over the whole recording channel by channel, and those along time value by value. No logit differs by more than 0.0024 (of 25), and none of the 14,092 rows says something else.
+  - One class, `JasperNetwork`, for Citrinet and MarbleNet, which had two copies of it.
+  - The spectrum: 2.6 to 4.4 s before, 0.16 to 0.44 s after, on all threads and with a fast transform (`PowerSpectrum`). **All 14 front ends that share it gain from that transform**: per frame 2.3 times as fast at 400 samples (Whisper), 3.4 at 512 (Parakeet, Cohere), 5.7 at 1,024, 21 at 1,920 (CosyVoice), and over 100 times closer to the exact power.
 - [ ] 1.2 **Orpheus** (llama.cpp, 12%, on the processor). Known: rearranging the weights is not the reason, and llama.cpp loses less with fewer threads. Not measured: whether its scaling of the inputs in blocks of 256, where we use 32, explains the rest.
 - [ ] 1.3 **Bark Small** (CrispASR, 7%). It runs 8 bits, ours 16, because ours got fewer clips right in 8 bits. CrispASR's own words were wrong or missing, so this is worth little unless 8 bits can be made as good.
 
@@ -26,11 +29,8 @@ Owner, 2027-01-01: "that's a plan for us to improve on". The figures come from t
 
 ## 4. Models that we do not have
 
-- [ ] 4.1 The families in audio.cpp that are nearly the same as one we run already (owner, 2027-01-01, after the TensorSharp models): [a plan of its own](../../2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md), ten models. What is missing altogether: [the coverage page](../../2-coverage/2027-01-01-audio-cpp-coverage.md).
+- [ ] 4.1 The families in audio.cpp that are nearly the same as one we run already (owner, 2027-01-01, before the TensorSharp models): [a plan of its own](../../2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md), ten models. What is missing altogether: [the coverage page](../../2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 ## Order
 
-1. **The missing times (section 3), first** (owner, 2027-01-01: "probably quickest to measure the times *first*"): they show where else we are behind.
-2. Citrinet: small, and its causes are known.
-3. The TensorSharp models (step 4 of the [order of work](../../00-current-work.md)), whose files download meanwhile.
-4. Then the easy ports (4.1), Whisper's memory, and the rest.
+The owner's, 2027-01-01, for all the lists together: the missing times (section 3), then the easy ports (4.1), then the TensorSharp models (step 6 of the [order of work](../../00-current-work.md)), and then sections 1 and 2 here. Citrinet (1.1) was nearly finished when this was decided, so it was completed first.

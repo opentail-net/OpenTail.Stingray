@@ -63,7 +63,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 
 ## What the board shows
 
-- [ ] **Citrinet is slower than in C++**, 1.7 to 1.9 times. The only one on the board.
+- [x] **Citrinet was slower than in C++**, 1.7 to 1.9 times, the only one on the board. Since later on 2027-01-01 it is about four times as fast; the tables above still show the times of before and are measured again with the last models.
 - [ ] **Whisper takes about twice the memory of the C++ program.**
 - [ ] **Parakeet v3 leaves out whole sentences when several people follow each other in one piece**, in both programs, at different places. Ours lost two sentences on the readers; each comes out whole when its recording is read alone. To try: shorter pieces.
 - Whisper also leaves out sentences where two people talk at once, in both programs.

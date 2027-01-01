@@ -96,21 +96,11 @@ public sealed class CitrinetPipeline : ISpeechToTextPipeline
             return new SpeechToTextResult(string.Empty, request.Language ?? "en", totalDuration, []);
         }
 
-        var melChannelMajor = new float[CitrinetAsrWeights.NMels][];
-        for (int m = 0; m < CitrinetAsrWeights.NMels; m++)
-        {
-            var row = new float[paddedFrames];
-            for (int f = 0; f < paddedFrames; f++) row[f] = melFlat[f * CitrinetAsrWeights.NMels + m];
-            melChannelMajor[m] = row;
-        }
+        var logits = _weights.Network.Forward(melFlat, paddedFrames, out int rows);
+        int stride = _weights.Network.Stride, classes = _weights.Network.Classes;
+        rows = Math.Min(rows, (rawFrames + stride - 1) / stride); // the rest is the padding
 
-        var logits = CitrinetAsr.Forward(_weights, melChannelMajor);
-
-        int validOutputFrames = (rawFrames + _weights.OutputStride - 1) / _weights.OutputStride;
-        validOutputFrames = Math.Min(validOutputFrames, logits.Length);
-        var validLogits = logits[..validOutputFrames];
-
-        var ids = CitrinetAsr.GreedyCtcIds(validLogits, _weights.BlankId);
+        var ids = CitrinetAsr.GreedyCtcIds(logits.AsSpan(0, rows * classes), classes, _weights.BlankId);
         string text = CitrinetSentencePieceVocab.Decode(_pieces, ids);
 
         var segments = new List<SpeechSegment>

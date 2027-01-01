@@ -13,10 +13,11 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > 2. [x] **Five new speech models** (done 2027-01-01): [x] Chatterbox, the original (2027-01-01), [x] ZONOS3 Mini (2027-01-01), [x] Supertonic 3 (2027-01-01), [x] Nemotron 3 Diarization (2027-01-01), [x] Cohere Transcribe 2 Nano (2027-01-01). [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
 > 3. [x] **The two known speech recognition mistakes** (items 33 and 34, FunASR's stream times first): fixed on 2026-12-31 already (`e7094d38`), [what was done](done/bugstofix-resolved-2026-12.md).
 >
-> 4. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X).
->
-> 5. [ ] **The easiest ports from audio.cpp**: families that are nearly the same as one we run already (owner, 2027-01-01, after the TensorSharp models). [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md): ten models, Maya1 first.
-> 6. [ ] **Where the C++ programs are still ahead** (owner, 2027-01-01): [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Citrinet, Orpheus and Bark Small in speed, Whisper and Cohere in memory, and the voices without a C++ time. The missing times come first, before the rest of step 4 (owner, the same day); Citrinet is done in between.
+> **Steps 4 to 7 in the order the owner gave on 2027-01-01 ("Missing C++ times, low-hanging fruit, TensorSharp models, where C++ is ahead"):**
+> 4. [ ] **The missing C++ times**: Qwen3-TTS, Parler, Dia and Voxtral have none yet; Phonon, F5-TTS, Stable Audio 3, ACE-Step and MusicGen get a clean repeat. [Section 3 of the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md#3-no-c-time-yet).
+> 5. [ ] **The low-hanging fruit: ten models from audio.cpp** that are nearly the same as one we run already, Maya1 first. [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md).
+> 6. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X).
+> 7. [ ] **Where the C++ programs are still ahead**: [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Orpheus and Bark Small in speed, Whisper and Cohere in memory. Citrinet was done on the way.
 >
 > English is what counts for the speech models; languages that work already stay (owner, 2027-01-01).
 >

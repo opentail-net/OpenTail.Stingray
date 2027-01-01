@@ -12,6 +12,33 @@ public sealed class SpectralKernelsTests
         return [.. Enumerable.Range(0, count).Select(_ => random.NextSingle() * 2 - 1)];
     }
 
+    /// <summary>The sizes of the listeners' front ends, small ones, and two with other factors (14 and 9), which take the table.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(9)]
+    [InlineData(14)]
+    [InlineData(30)]
+    [InlineData(400)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(1920)]
+    public void ComputePowerSpectrum_IsTheDefinition(int n)
+    {
+        float[] samples = Noise(n, 7), ours = new float[n / 2 + 1];
+        SpectralKernels.ComputePowerSpectrum(samples, ours);
+        for (int k = 0; k < ours.Length; k++)
+        {
+            double re = 0, im = 0;
+            for (int t = 0; t < n; t++)
+            {
+                var (sin, cos) = Math.SinCos(2 * Math.PI * ((long)k * t % n) / n);
+                (re, im) = (re + samples[t] * cos, im + samples[t] * sin);
+            }
+            Assert.Equal(re * re + im * im, ours[k], n * 1e-5); // a frequency's power is n / 3 on average
+        }
+    }
+
     /// <summary>4, 64 and 1024 take the halving way, 6 and 400 the table.</summary>
     [Theory]
     [InlineData(4)]

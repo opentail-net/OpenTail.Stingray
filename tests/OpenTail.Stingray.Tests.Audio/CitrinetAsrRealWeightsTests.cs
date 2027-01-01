@@ -46,28 +46,16 @@ public sealed class CitrinetAsrRealWeightsTests
         var (melFlat, rawFrames, paddedFrames) = extractor.ExtractMel(waveform, weights.PadTo);
         Assert.True(paddedFrames > 0);
 
-        var melChannelMajor = new float[CitrinetAsrWeights.NMels][];
-        for (int m = 0; m < CitrinetAsrWeights.NMels; m++)
-        {
-            var row = new float[paddedFrames];
-            for (int f = 0; f < paddedFrames; f++) row[f] = melFlat[f * CitrinetAsrWeights.NMels + m];
-            melChannelMajor[m] = row;
-        }
+        var logits = weights.Network.Forward(melFlat, paddedFrames, out int rows);
+        Assert.All(logits, v => Assert.True(float.IsFinite(v)));
 
-        var logits = CitrinetAsr.Forward(weights, melChannelMajor);
-        Assert.All(logits, row => Assert.All(row, v => Assert.True(float.IsFinite(v))));
-
-        // Truncate to the valid (non-padded) output frame count, matching the reference's
-        // real compute_output_frames/truncate_result (frames = ceil(rawFrames / outputStride)).
-        int validOutputFrames = (rawFrames + weights.OutputStride - 1) / weights.OutputStride;
-        validOutputFrames = Math.Min(validOutputFrames, logits.Length);
-        var validLogits = logits[..validOutputFrames];
-
-        var ids = CitrinetAsr.GreedyCtcIds(validLogits, weights.BlankId);
+        // The rows that hold sound, as the reference's compute_output_frames/truncate_result: ceil(rawFrames / stride).
+        int stride = weights.Network.Stride, classes = weights.Network.Classes, validOutputFrames = Math.Min(rows, (rawFrames + stride - 1) / stride);
+        var ids = CitrinetAsr.GreedyCtcIds(logits.AsSpan(0, validOutputFrames * classes), classes, weights.BlankId);
         string text = CitrinetSentencePieceVocab.Decode(pieces, ids);
         sw.Stop();
 
-        Console.WriteLine($"[CitrinetAsr] {sw.ElapsedMilliseconds}ms, {validOutputFrames}/{logits.Length} output frames, {ids.Length} tokens");
+        Console.WriteLine($"[CitrinetAsr] {sw.ElapsedMilliseconds}ms, {validOutputFrames}/{rows} output frames, {ids.Length} tokens");
         Console.WriteLine($"[CitrinetAsr] transcript='{text}'");
 
         // Real golden-parity check: the vendored reference CLI's own output on this identical

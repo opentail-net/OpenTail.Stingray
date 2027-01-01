@@ -40,20 +40,12 @@ public sealed class MarbleNetVadRealWeightsTests
         int frames = melFlat.Length / MarbleNetVadWeights.NMels;
         Assert.True(frames > 0);
 
-        var melChannelMajor = new float[MarbleNetVadWeights.NMels][];
-        for (int m = 0; m < MarbleNetVadWeights.NMels; m++)
-        {
-            var row = new float[frames];
-            for (int f = 0; f < frames; f++) row[f] = melFlat[f * MarbleNetVadWeights.NMels + m];
-            melChannelMajor[m] = row;
-        }
-
-        var logits = MarbleNetVad.Forward(weights, melChannelMajor);
-        Assert.All(logits, row => Assert.All(row, v => Assert.True(float.IsFinite(v))));
+        var logits = weights.Network.Forward(melFlat, frames, out int rows);
+        Assert.All(logits, v => Assert.True(float.IsFinite(v)));
 
         var segments = MarbleNetVad.DecodeSegments(weights, logits, rawRate);
         sw.Stop();
-        Console.WriteLine($"[MarbleNetVad] {sw.ElapsedMilliseconds}ms, {logits.Length} output frames, {segments.Count} segment(s):");
+        Console.WriteLine($"[MarbleNetVad] {sw.ElapsedMilliseconds}ms, {rows} output frames, {segments.Count} segment(s):");
         foreach (var seg in segments)
             Console.WriteLine($"  [{seg.StartSample}-{seg.EndSample}] conf={seg.Confidence:F3} ({(seg.EndSample - seg.StartSample) / (double)rawRate:F2}s)");
 

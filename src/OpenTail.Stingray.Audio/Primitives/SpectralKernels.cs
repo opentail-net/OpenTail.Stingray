@@ -64,12 +64,15 @@ internal static unsafe class SpectralKernels
         });
     }
 
-    /// <summary>
-    /// Fast twiddle-accelerated real-input DFT power spectrum |X[k]|^2 (no 1/N scaling) for k in [0, n/2].
-    /// </summary>
+    /// <summary>The power |X[k]|^2 of each frequency k from 0 to n / 2, without a factor: by <see cref="PowerSpectrum"/> where the size allows it, else sample by sample.</summary>
     public static void ComputePowerSpectrum(ReadOnlySpan<float> windowed, Span<float> powerSpectrum)
     {
         int n = windowed.Length;
+        if (PowerSpectrum.Of(n) is { } quick)
+        {
+            quick.Of(windowed, powerSpectrum);
+            return;
+        }
         int half = n / 2 + 1;
 
         var (cosTable, sinTable) = GetTwiddleTables(n);
