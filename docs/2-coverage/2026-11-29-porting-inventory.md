@@ -22,7 +22,7 @@ Rule 14 applies: a family stays refused until a real checkpoint, an independent 
 | Family (registry id) | Status | Local checkpoint | Size | State in the family plan (2026-11-29) | What blocks admission |
 |---|---|---|---|---|---|
 | `refact` | NotAdmitted | `E:\_models\refact-1.6b-q8` (Q8_0) | 1.57 GB | golden: Harwick 32/32 Exact; "The capital of France is" 15/16 NearTie (2026-11-28) | owner NearTie decision (plan step 8); the tokenizer golden row passes (step 7, 2026-11-29) |
-| `spark2_5` (top group) | NotAdmitted | `E:\_models\llm\spark-x2.6-4b` (Q4_K_M) | 3.30 GB | three Exact cases, the 640-token case included (2026-11-25, llama.cpp 33aeb17); timed CPU runs 2026-11-26 | position-logit certificate open at k=2 and k=3 (plan section "Not verified"); STATUS row; admission "not requested" (plan, open decision 3) |
+| `spark2_5` (top group) | Admitted 2027-01-01 | `E:\_models\llm\spark-x2.6-4b` (Q4_K_M) | 3.30 GB | 80 of 80 recorded tokens exact; perplexity level with llama.cpp over 512 and 2,048 tokens | none |
 | `nanbeige` | NotAdmitted | `models\_models\nanbeige42-3b-q8` (Q8_0) | 4.13 GB | no golden: a looped model (22 blocks, loop count 2, block count 44); the pinned reference 36d818e16 cannot load it (2026-11-28) | reference-side blocker: a reference build that reads the loop keys (`nanbeige.num_loops` is absent here) |
 | `smallthinker` | Admitted 2027-01-01 | `E:\_models\llm\smallthinker-4b` (Q8_0) | 4.23 GB | 79 of 80 recorded tokens, perplexity level with llama.cpp | none |
 | `minicpm3` | NotAdmitted | `E:\_models\minicpm3-4b-f16` (F16) | 7.59 GB | F16 short 16/16 Exact; F16 long 31/32 NearTie; Q4_K_M short 15/16 NearTie | owner NearTie decision |

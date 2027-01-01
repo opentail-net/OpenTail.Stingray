@@ -79,7 +79,7 @@ Every port, and every admission, must meet these. Sources: `docs/reference/addin
 
 Order is my recommendation: smallest and most reuse first. Each item uses section 5 (C1 to C8).
 
-- [ ] **T1.1 `spark2_5`: Spark-X2.6-4B** (`XHToken/Spark-X2.6-4B-GGUF`, 1,004,919 in 30 days; Apache-2.0 per scout). Reference: llama.cpp `spark2-5.cpp` (137 lines; gated attention `wqkv_gate`, dense FFN). Files: Q4_K_M 3.3 GiB, Q8_0 4.1 GiB, full 7.7 GiB. Spark-X2.5-4B (282,113 in 30 days; 1,047,759 all-time) comes after, with its own scout.
+- [x] **T1.1 `spark2_5`: Spark-X2.6-4B** (admitted 2027-01-01, see the [port plan](2026-11-24-spark-x2.6-port-plan.md); `XHToken/Spark-X2.6-4B-GGUF`, 1,004,919 in 30 days; Apache-2.0 per scout). Reference: llama.cpp `spark2-5.cpp` (137 lines; gated attention `wqkv_gate`, dense FFN). Files: Q4_K_M 3.3 GiB, Q8_0 4.1 GiB, full 7.7 GiB. Spark-X2.5-4B (282,113 in 30 days; 1,047,759 all-time) comes after, with its own scout.
 - [ ] **T1.2 `k2-horizon` dense**: 0.9B, 3.7B, 7B (IFM repos; Apache-2.0 per scout; family sum 1,429,658). Reference: `k2-horizon.cpp` (356 lines), dense path only. MoVA is T2.3. Files: 0.6 to 16.8 GiB.
 - [ ] **T1.3 `lfm3`: LFM3-Omni-2B, text path** (`LiquidAI/LFM3-Omni-2B-GGUF`, 566,642 in 30 days; licence `other`, O5; O6 for omni inputs). Reference: `lfm3.cpp` (211 lines). Base: `lfm2` (admitted). Files: 1.0 to 3.2 GiB.
 - [ ] **T1.4 `cohere2moe`: North-Mini-Code-1.0** (`unsloth/North-Mini-Code-1.0-GGUF`, 124,324 in 30 days; Apache-2.0). Reference: `cohere2moe.cpp` (413 lines). Base: `cohere2` (admitted) plus the MoE block. Files: Q3_K_M 13.2 GiB to Q5-class.

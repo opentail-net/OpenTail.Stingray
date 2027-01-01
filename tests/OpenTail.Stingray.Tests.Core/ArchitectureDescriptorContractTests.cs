@@ -139,6 +139,7 @@ public sealed class ArchitectureDescriptorContractTests
             "inkling2_loop", // admitted 2026-12-26, CPU text generation, Inkling 2 Mini Q4_K_M (see STATUS.md)
             "smallthinker", // admitted 2027-01-01, CPU text generation, SmallThinker 4B-A0.6B Q8_0 (see STATUS.md)
             "bailingmoe3", // admitted 2027-01-01, CPU text generation, Ling-3.0-tiny Q8_0 (see STATUS.md)
+            "spark2_5", // admitted 2027-01-01, CPU text generation, Spark-X2.6 4B Q4_K_M (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)

@@ -176,6 +176,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Ling3_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bailingmoe3.golden.json");
 
     /// <summary>
+    /// Named entry for Spark-X2.6 4B (spark2_5, Q4_K_M, 3.5 GB) against llama-server at 3a4d304: a gate for each head, and two widths of rotary
+    /// embedding. Teacher-forced, two short prompts and a longer one, all 80 tokens exact.
+    /// </summary>
+    [Fact]
+    public void SparkX_Q4KM_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("spark2_5.golden.json");
+
+    /// <summary>
     /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
     /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
     /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.
