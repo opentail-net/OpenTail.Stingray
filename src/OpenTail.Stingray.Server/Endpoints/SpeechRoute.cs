@@ -47,6 +47,8 @@ internal static class SpeechRoute
             return $"'voice' is not supported by '{engine}'. {caps.Note}";
         if (req.Speed != 1.0f && !caps.Speed)
             return $"'speed' is not supported by '{engine}'.";
+        if (!string.IsNullOrWhiteSpace(req.Language) && !caps.Language)
+            return $"'language' is not supported by '{engine}'. {caps.Note}";
         return null;
     }
 
@@ -84,6 +86,7 @@ internal static class SpeechRoute
                     Seed: caps.Seed,
                     ReferenceAudio: caps.ReferenceAudio,
                     Instructions: caps.Instructions,
+                    Language: caps.Language,
                     DefaultVoice: DefaultVoice(name),
                     Note: caps.Note);
             })
@@ -103,5 +106,6 @@ public sealed record SpeechEngineInfo(
     bool Seed,
     bool ReferenceAudio,
     bool Instructions,
+    bool Language,
     string? DefaultVoice,
     string Note);

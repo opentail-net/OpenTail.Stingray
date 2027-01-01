@@ -227,6 +227,17 @@ public sealed class SpeechRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task The_language_reaches_an_engine_that_takes_one()
+    {
+        var (client, factory) = CreateClient(("chatterbox", Checkpoint()));
+
+        var (status, _) = await Speak(client, new { model = "chatterbox", input = "Guten Morgen.", language = "de" });
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal("de", Assert.Single(factory.Requests).Request.Language);
+    }
+
+    [Fact]
     public async Task F5_without_its_transcript_is_refused()
     {
         var (client, factory) = CreateClient(("f5tts", Checkpoint()));
@@ -242,6 +253,7 @@ public sealed class SpeechRouteTests : IDisposable
     [InlineData("piper", "{\"voice\":\"af_bella\"}", "'voice' is not supported by 'piper'")]
     [InlineData("orpheus", "{\"reference_audio\":\"AQID\"}", "'reference_audio' (voice cloning) is not supported by 'orpheus'")]
     [InlineData("chatterbox", "{\"speed\":1.5}", "'speed' is not supported by 'chatterbox'")]
+    [InlineData("bark", "{\"language\":\"de\"}", "'language' is not supported by 'bark'")]
     [InlineData("kokoro", "{\"seed\":7}", "'seed' is not supported by 'kokoro'")]
     [InlineData("melo", "{\"instructions\":\"whisper\"}", "'instructions' is not supported by 'melo'")]
     [InlineData("xtts", "{}", "XTTS-v2 needs 'reference_audio'")]
@@ -295,6 +307,7 @@ public sealed class SpeechRouteTests : IDisposable
         Assert.True(list["parler"].GetProperty("instructions").GetBoolean());
         Assert.True(list["qwentts"].GetProperty("named_voices").GetBoolean());
         Assert.True(list["qwentts"].GetProperty("instructions").GetBoolean());
-        Assert.False(list["chatterbox"].GetProperty("reference_audio").GetBoolean());
+        Assert.True(list["chatterbox"].GetProperty("reference_audio").GetBoolean());
+        Assert.True(list["chatterbox"].GetProperty("language").GetBoolean());
     }
 }

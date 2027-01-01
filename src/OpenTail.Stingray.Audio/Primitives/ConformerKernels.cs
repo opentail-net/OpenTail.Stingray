@@ -11,15 +11,14 @@ public static unsafe class ConformerKernels
     /// the weighted sum of <paramref name="v"/>. Three packed matrix products per head; row i of the second one, over all 2t-1 positions,
     /// holds its t scores from column t-1-i on.
     /// </summary>
-    /// <param name="r">The projected positions: 2t-1 rows from offset t-1 down to -(t-1), or t rows, where row j belongs to key j whatever the
-    /// query (S3Gen, which leaves the shift out).</param>
+    /// <param name="r">The projected positions: 2t-1 rows from offset t-1 down to -(t-1).</param>
     /// <param name="keys">The keys a query may see, from the first up to but not including the second; all when left out.</param>
     /// <returns>[t][heads * headDim], before the output projection.</returns>
     public static float[][] RelPosAttention(float[][] q, float[][] k, float[][] v, float[][] r, float[] biasU, float[] biasV,
         int heads, int headDim, Func<int, (int From, int To)>? keys = null)
     {
-        int t = q.Length, positions = r.Length;
-        if (positions != t && positions != 2 * t - 1) throw new ArgumentException($"{t} frames need {t} or {2 * t - 1} positions, not {positions}.", nameof(r));
+        int t = q.Length, positions = 2 * t - 1;
+        if (r.Length != positions) throw new ArgumentException($"{t} frames need {positions} positions, not {r.Length}.", nameof(r));
         float scale = 1f / MathF.Sqrt(headDim);
         var context = new float[t][];
         for (int i = 0; i < t; i++) context[i] = new float[heads * headDim];
@@ -37,7 +36,7 @@ public static unsafe class ConformerKernels
                     var row = content.AsSpan(i * t, t);
                     var (from, to) = keys?.Invoke(i) ?? (0, t);
                     var scores = row[from..to];
-                    TensorPrimitives.Add(scores, position.AsSpan(i * positions + (positions == t ? 0 : t - 1 - i) + from, to - from), scores);
+                    TensorPrimitives.Add(scores, position.AsSpan(i * positions + t - 1 - i + from, to - from), scores);
                     TensorPrimitives.Subtract(scores, TensorPrimitives.Max<float>(scores), scores);
                     TensorPrimitives.Multiply(scores, scale, scores);
                     ExpKernels.ExpInPlace(scores);
@@ -132,11 +131,12 @@ public static unsafe class ConformerKernels
     /// <summary>
     /// Conv2d with every input channel, [channel, height, width], as one matrix product: each tap of each input channel becomes a channel of its
     /// own at the output's size, in the weight's order [out, in, kernel, kernel]. <paramref name="pad"/> zeros go before both axes, <paramref name="padEnd"/> after.
+    /// <paramref name="columnStride"/> is for a width that moves at another pace than the height.
     /// </summary>
     public static float[] Conv2d(float[] x, int inCh, int height, int width, float[] weight, float[]? bias, int outCh, int kernel, int stride, int pad, int padEnd,
-        out int outHeight, out int outWidth)
+        out int outHeight, out int outWidth, int? columnStride = null)
     {
-        int rows = (height + pad + padEnd - kernel) / stride + 1, columns = (width + pad + padEnd - kernel) / stride + 1, size = rows * columns;
+        int across = columnStride ?? stride, rows = (height + pad + padEnd - kernel) / stride + 1, columns = (width + pad + padEnd - kernel) / across + 1, size = rows * columns;
         (outHeight, outWidth) = (rows, columns);
         var taps = new float[inCh * kernel * kernel * size];
         Parallel.For(0, inCh * kernel * kernel, tap =>
@@ -148,7 +148,7 @@ public static unsafe class ConformerKernels
                 if ((uint)y >= (uint)height) continue;
                 var from = x.AsSpan((channel * height + y) * width, width);
                 var to = taps.AsSpan((tap * rows + row) * columns, columns);
-                for (int column = 0, at = right; column < columns; column++, at += stride)
+                for (int column = 0, at = right; column < columns; column++, at += across)
                     if ((uint)at < (uint)width) to[column] = from[at];
             }
         });

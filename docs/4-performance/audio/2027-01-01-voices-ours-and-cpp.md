@@ -12,7 +12,8 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | VibeVoice 1.5B, Q8_0 | **1.93 to 2.07** (2027-01-01; 2.38 to 2.47 that morning) | 4.76 and 4.24 | **ours, 2.0 to 2.5 times** | audio.cpp | 17.8 s for 3.73 s, 20.9 s for 4.93 s (seed 1); both clips have wrong words |
 | Fish Speech S2 Pro, Q8_0 | 5.5 | 9.1 | **ours, 1.7 times** | s2.cpp | 36.0 s for 3.95 s, one sentence |
 | MeloTTS | 0.37 to 0.39 (2027-01-01) | 0.63 and 0.60 | no fair comparison | CrispASR | 1.6 s for 2.53 s, 1.4 s for 2.40 s; both clips are noise, and its model is English v2 while ours is zh_en |
-| Chatterbox Turbo, Q4_K | **1.26 to 1.30 and 1.18 to 1.20** (2027-01-01; 1.57 to 1.67 and 1.44 to 1.50 that morning) | 1.9 to 2.4 and 1.76 to 1.79 | **ours, about 1.5 times** | CrispASR | 7.6 to 9.5 s for 4.00 s, 8.1 to 8.2 s for 4.60 s |
+| Chatterbox, the original (v3), copying a voice, text network in 8 bits | **1.87 to 1.94** (2027-01-01, new) | 4.33 to 4.52 | **ours, 2.3 times** | audio.cpp | 3 runs, in turn with ours, the same files and clip: 23.0 to 25.1 s for 5.32 to 5.80 s; memory 6.0 GB, ours 2.5 GB. That clip is 2.8 s long; with one of 11 s (2 runs each, one after the other) ours takes 2.83 to 3.04 and audio.cpp 5.59 to 5.68 |
+| Chatterbox Turbo, Q4_K | **0.96 to 1.01 and 0.85 to 1.01** (2027-01-01; 1.57 to 1.67 and 1.44 to 1.50 that morning) | 1.9 to 2.4 and 1.76 to 1.79 | **ours, 1.8 to 2.4 times** | CrispASR | 7.6 to 9.5 s for 4.00 s, 8.1 to 8.2 s for 4.60 s |
 | OmniVoice | 3.4 to 3.7 | 4.84 and 4.78 | **ours, 1.3 to 1.4 times** | audio.cpp | 16.3 s and 16.1 s for 3.36 s, one sentence, seeds 21 and 42 |
 | VibeVoice 7B, Q8_0 | **5.89** (2027-01-01; 6.81 that morning), one sentence | 9.89 | **ours, 1.7 times** | audio.cpp | 64.6 s for 6.53 s (seed 1), one sentence, its first words wrong |
 | VoxCPM2, Q8_0 | **1.85 to 1.88** (2027-01-01; 2.56 to 2.67 that morning) | 2.50 to 2.74 | **ours, 1.3 to 1.5 times** | audio.cpp | 4 runs, in turn with ours: 10.8 and 14.0 s for 4.32 and 5.12 s, 11.7 and 12.3 s for 4.32 and 4.64 s |
@@ -20,6 +21,14 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | MOSS Nano 100M, Q8_0 | **0.16 to 0.19** (2027-01-01; 0.49 to 0.55 that morning) | 0.20 to 0.24 | **ours, about 1.3 times** | audio.cpp | 12 runs, in turn with ours: 0.67 to 0.91 s for 3.20 to 3.84 s |
 | XTTS-v2, Q8_0 | **0.58 to 0.67** (2027-01-01; 2.56 and 2.88 that morning) | 0.88 to 0.94 | **ours, 1.3 to 1.6 times** | audio.cpp | 4 runs, in turn with ours: 3.0 and 3.3 s for 3.48 s, 3.6 and 3.6 s for 3.85 s |
 | Bark Small | **2.96 and 2.98** (2027-01-01; 4.07 to 4.77 that morning), 16-bit floats | 2.77 and 2.77, Q8_0 | **C++, about 1.07 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
+
+**The original Chatterbox depends on both lengths**, because the clip it copies goes through every pass with the speech (2027-01-01, ours):
+
+| | Speech of 2.5 s | 5 to 7 s | 11 to 15 s |
+|---|---|---|---|
+| Built-in voice (a clip of ten seconds) | 3.30 to 3.36 | 2.19 to 2.22 | 1.81 to 1.86 |
+| Copies a clip of 2.8 s | not measured | 1.87 to 1.94 | 1.60 |
+| Copies a clip of 11 s, reading it included | not measured | 2.83 to 3.04 | not measured |
 
 Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
 
@@ -61,7 +70,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
     Its small network runs 32 times a frame and reads 2.7 GB for it, so the speed of the memory limits the rest. [Stages and the 8-bit mode](../../done/2026-12-18-kyutai-tts-plan.md#second-performance-pass-2027-01-01). No C++ time yet.
   - [x] **Chatterbox Turbo** (2027-01-01): 1.57 to 1.67 to **1.26 to 1.30** and 1.44 to 1.50 to **1.18 to 1.20** (three rounds, old and new in turn), memory level at 1.5 to 1.7 GB. Its GPT-2 is the shared one now and reads the 4-bit matrices where
     they lie in the file; the choice of a token sorts once instead of twice. Writing the codes went from 2.4 to 2.9 s to 1.6 to 1.7 s; the sound takes 2.5 to 2.6 s as before. Of 16 clips each (seeds 1 to 8) Whisper base read all back word for word before and after; naturalness 3.73 and 3.65 of 5, within the spread
-    between seeds (0.4 to 0.5). Not done: the first 376 rows of every prompt, the built-in voice, are always the same. Kept between sentences they would save a server most of 0.55 s a sentence, for about 75 MB.
+    between seeds (0.4 to 0.5).
+    **Again the same day, with two faults taken out** that reading the maker's code for the original brought up: its two steps took two passes each and added guidance, although the network was trained without, and its speech encoder had absolute positions where the maker has relative ones. 19 clips before and after, in turn: words right in 18 and **19**, automatic listening score (UTMOS) 3.61 and **4.25** of 5, and about a sixth to a fifth less time: now **0.96 to 1.01** and **0.85 to 1.01** (3 runs each). Not done: the first 376 rows of every prompt, the built-in voice, are always the same. Kept between sentences they would save a server most of 0.55 s a sentence, for about 75 MB.
   - [x] **VoxCPM2** (2027-01-01): 2.56 to 2.67 to **1.85 to 1.88**, the sound files the same byte for byte, highest memory 5.3 to 4.7 GB. A longer text 2.63 to 1.78, copying a clip of 16 s 5.08 to 2.54. [Below](#voxcpm2).
   - [x] **MusicGen and AudioGen** (2027-01-01; music and sounds, one shared network): 1.71 to **1.22 to 1.29** and 5.23 to 5.30 to **2.82 to 2.89** s per second of sound, highest memory 2.5 to 1.8 GB and 7.7 to 5.5 GB, in 8 bits, which fit their prompts as well. [Below](#musicgen).
   - Not of this shape: Orpheus, NeuTTS, Qwen3-TTS, Higgs and VibeVoice write with the main engine, which does both already; Kokoro, Piper and MeloTTS do not write step by step.

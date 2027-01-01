@@ -32,6 +32,7 @@ and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech, and Dia's DAC
 | Bark (suno/bark-small) | folder with `pytorch_model.bin` and `vocab.txt` (1.7 GB). For a voice without a metallic buzz also `vocos-encodec-24khz/pytorch_model.bin` in that folder, from [charactr/vocos-encodec-24khz](https://huggingface.co/charactr/vocos-encodec-24khz) (MIT, 40 MB; [what it changes](../3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md#3-bark-small-2026-12-27)) | **verified** (2026-12-26): one line exact with nine of the ten English speakers, one word wrong with the tenth (`en_speaker_5`) | suno's speakers, `en_speaker_0` (default) to `en_speaker_9`: the `speaker_embeddings` folder of [suno/bark-small](https://huggingface.co/suno/bark-small/tree/main/speaker_embeddings) beside the checkpoint. `random` lets the model make one up, often a noisy one, and so does a missing folder; another name is refused | seed only | no. A text over 200 characters is said in pieces by the same speaker. About 4.8 times the length of the speech. [Results](../3-product-and-runtime/2026-12-18-bark-tts-plan.md#speakers-by-default-2026-12-26) |
 | Dia 1.6B (nari-labs, 0626) | folder `dia-1.6b-0626` (two safetensors shards, 6.4 GB on disk) and the companion DAC codec `parler-tts-mini-v1.safetensors` (`--tokenizer`, `STINGRAY_TTS_DIA_AUX`) | **verified** (2026-12-26): 8 of 8 short lines exact, a story twice with one word missing. English | two built-in speakers, `[S1]` (a woman) and `[S2]` (a man) in the text, new and steadier on 2026-12-27 ([what changed](../3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md#4-dia-2026-12-27)); text without tags is said by the first | seed; sounds such as `(laughs)` in the text; speed must be 1.0. Lines that it hurries are made up to 12% slower at the same pitch | no. About 5 times the length of the speech and 12 s more for each piece of up to 240 characters. [Results](tts-uncovered-candidates.md#short-lines-and-droning-fixed-2026-12-26) |
 | Kyutai TTS 1.6B (en, fr) | folder `kyutai-tts-1.6b-en_fr` (3.9 GB) with voice files under `voices/` | **verified**, exact, on four clips (three English, one French), via the CLI | `voice` = the path of a voice in huggingface.co/kyutai/tts-voices, with or without `.wav` (for example `alba-mackenna/casual`); the file for this checkpoint ends in `.1e68beda@240.safetensors` and is kept at the same path under `voices/`. The first installed voice by default; a name that is not installed is refused | seed; `<break time="1s"/>` in the text makes a pause | no |
+| Chatterbox, the original | folder `chatterbox-multilingual` (3.2 GB, the maker's files) | **verified** (2027-01-01): three English clips that copy a voice word for word; 23 languages with one sentence each, weak in Finnish, Danish, Hebrew and Arabic | `resemble_default` | `--language` (`language` on the server; English when left out), seed. A copied voice keeps the accent of its clip in other languages | **yes**: a clip of about ten seconds, no transcript needed |
 | Chatterbox-Turbo | `chatterbox-turbo-t3-q4_k.gguf` | **verified**, exact (preset voice) | `resemble_default` | seed only (no speed, no exaggeration control in the source) | not wired in this port |
 | Orpheus 3B (0.1 ft) | `orpheus-3b-0.1-ft.Q4_K_M.gguf` | **verified**, with word errors in two runs ("this is" came back as "Mrs.") | `tara` (default). Other names are in third-party docs only | the catalog notes that emotion tags such as `<laugh>` in the text pass through to the model; not tested here. Seed | no |
 | MeloTTS | `melotts-zh_en.onnx` | **verified** with word errors (two runs) | `EN-US` (default); `EN-BR`, `ZH` per the CLI help; only `EN-US` tried | speed, seed | no |
@@ -48,7 +49,7 @@ Present on disk and in the code but **not reachable from the CLI or the server**
 
 ## Cloning your own voice
 
-Use F5-TTS, VoxCPM2, Higgs, VibeVoice or MOSS-TTS-Nano: record a short, clean clip of your own voice, write down the exact words you said, and send both (all but F5-TTS also take the clip alone). The length
+Use F5-TTS, VoxCPM2, Higgs, VibeVoice, MOSS-TTS-Nano or the original Chatterbox: record a short, clean clip of your own voice, write down the exact words you said, and send both (all but F5-TTS also take the clip alone; Chatterbox reads only the clip). The length
 limits for the clip are not checked here. Only clone a voice you own or have permission to use.
 
 ```bash
@@ -97,6 +98,6 @@ Covered in code but not on this machine: Qwen3-TTS CustomVoice (about 2.36M down
 
 ## Open
 
-- Chatterbox: its exaggeration and cfg controls are not in this port.
+- Chatterbox: its exaggeration and cfg controls have no option yet; both run with the maker's defaults. Turbo cannot copy a voice here.
 - OmniVoice: the length estimate is a text-length rule, not the reference's duration rule; voice cloning from a clip is not wired.
 - PersonaPlex needs a speech adapter to reach the server.

@@ -3,7 +3,7 @@ namespace OpenTail.Stingray.Audio.Primitives;
 
 /// <summary>
 /// Shared math for the S3Gen-family "token -> mu conditioning" flow encoder used by both
-/// Chatterbox (`Chatterbox/ChatterboxFlowEncoder.cs`, real, golden-verified against PyTorch)
+/// Chatterbox (`Chatterbox/ChatterboxFlowEncoder.cs`)
 /// and CosyVoice2 (`CosyVoice/CosyVoiceFlowEncoder.cs`) -- confirmed to be architecturally
 /// identical by real tensor shapes during this session's CosyVoice audit (same lineage: S3Gen
 /// was derived from CosyVoice's own flow encoder). Extracted after both pipelines' encoders
@@ -20,10 +20,10 @@ namespace OpenTail.Stingray.Audio.Primitives;
 public static class S3GenConformerKernels
 {
     /// <summary>tokenEmb is per-position input-embedding rows, already looked up by the caller (different pipelines source their embedding table differently -- Chatterbox concatenates prompt+generated S3 tokens, CosyVoice concatenates prompt+LLM speech tokens, but the lookup itself isn't part of the shared math).</summary>
-    public static (float[] Mu, int TotalFrames) Forward(IS3GenFlowEncoderWeights w, float[][] tokenEmb, bool relativePositions = false)
+    public static (float[] Mu, int TotalFrames) Forward(IS3GenFlowEncoderWeights w, float[][] tokenEmb)
     {
         int dim = w.HiddenDim;
-        var (x, posEmb) = EmbedAndScale(tokenEmb, w.EmbedLinearWeight, w.EmbedLinearBias, w.EmbedLnWeight, w.EmbedLnBias, dim, relativePositions);
+        var (x, posEmb) = EmbedAndScale(tokenEmb, w.EmbedLinearWeight, w.EmbedLinearBias, w.EmbedLnWeight, w.EmbedLnBias, dim);
 
         x = PreLookahead(x, w.PlaConv1Weight, w.PlaConv1Bias, w.PlaConv2Weight, w.PlaConv2Bias, dim);
 
@@ -33,7 +33,7 @@ public static class S3GenConformerKernels
         var upsampled = Upsample1D(x, w.UlConvWeight, w.UlConvBias, dim);
         int t2 = upsampled.Length;
 
-        var (x2, posEmb2) = EmbedAndScale(upsampled, w.UpEmbedLinearWeight, w.UpEmbedLinearBias, w.UpEmbedLnWeight, w.UpEmbedLnBias, dim, relativePositions);
+        var (x2, posEmb2) = EmbedAndScale(upsampled, w.UpEmbedLinearWeight, w.UpEmbedLinearBias, w.UpEmbedLnWeight, w.UpEmbedLnBias, dim);
 
         foreach (var layer in w.UpEncLayers)
             x2 = ConformerLayer(x2, posEmb2, layer, w.NumHeads, w.HeadDim, w.FfnDim);
@@ -67,7 +67,7 @@ public static class S3GenConformerKernels
         return DenseKernels.Linear(normalized, spkEmbedAffineWeight, spkEmbedAffineBias, spkEmbedDim, melChannels);
     }
 
-    private static (float[][] X, float[][] PosEmb) EmbedAndScale(float[][] input, float[] linW, float[] linB, float[] lnW, float[] lnB, int dim, bool relativePositions)
+    private static (float[][] X, float[][] PosEmb) EmbedAndScale(float[][] input, float[] linW, float[] linB, float[] lnW, float[] lnB, int dim)
     {
         int t = input.Length;
         float xscale = MathF.Sqrt(dim);
@@ -78,14 +78,10 @@ public static class S3GenConformerKernels
             TensorPrimitives.Multiply(x[i], xscale, x[i]);
         });
 
-        if (relativePositions) return (x, RelativePositionEncoding(t, dim));
-        var posEmb = new float[t][];
-        for (int pos = 0; pos < t; pos++)
-            posEmb[pos] = SinusoidalPositionEncoding(pos, dim);
-        return (x, posEmb);
+        return (x, RelativePositionEncoding(t, dim));
     }
 
-    // CosyVoice 2 uses ESPnet relative positions in descending order from t-1 to -(t-1).
+    // The makers of CosyVoice 2 and Chatterbox use ESPnet's relative positions in descending order from t-1 to -(t-1).
     // ConformerKernels.RelPosAttention applies the corresponding relative shift.
     internal static float[][] RelativePositionEncoding(int t, int dim)
     {
@@ -186,7 +182,7 @@ public static class S3GenConformerKernels
         return output;
     }
 
-    /// <summary>RelPositionMultiHeadedAttention, specialized for pos_emb length == key length (the case this encoder always hits, in both pipelines), so `rel_shift` is skipped.</summary>
+    /// <summary>RelPositionMultiHeadedAttention.</summary>
     private static float[][] RelPositionSelfAttention(float[][] x, float[][] posEmb, IS3GenConformerLayerWeights lw, int heads, int headDim)
     {
         int dim = heads * headDim;

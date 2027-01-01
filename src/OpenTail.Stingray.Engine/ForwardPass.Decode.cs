@@ -148,7 +148,7 @@ public sealed unsafe partial class ForwardPass
     /// before anything is written (the CPU half of the GPU image handoff, see
     /// <c>docs/4-performance/2026-12-01-vulkan-image-prefill-design.md</c>).
     /// </summary>
-    internal ReadOnlySpan<float> PrefillEmbeddingsWithCache(ReadOnlySpan<float> rows, int count, PagedKvCache cache, int startPos)
+    public ReadOnlySpan<float> PrefillEmbeddingsWithCache(ReadOnlySpan<float> rows, int count, PagedKvCache cache, int startPos)
     {
         if (!CanPrefillEmbeddingsWithCache(count))
             throw new InvalidOperationException(

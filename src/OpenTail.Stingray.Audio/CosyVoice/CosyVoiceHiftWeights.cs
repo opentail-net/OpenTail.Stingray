@@ -57,8 +57,13 @@ public sealed class CosyVoiceHiftWeights : IDisposable, IHiFTVocoderWeights
     public float[] MSourceLinearWeight { get; }
     public float[] MSourceLinearBias { get; }
 
-    public CosyVoiceHiftWeights(string safetensorsPath)
+    private readonly string _prefix;
+
+    /// <param name="safetensorsPath">The file with the weights.</param>
+    /// <param name="prefix">What stands in front of every name: nothing in CosyVoice 2's own file, <c>mel2wav.</c> in Chatterbox's <c>s3gen</c>, which is the same network.</param>
+    public CosyVoiceHiftWeights(string safetensorsPath, string prefix = "")
     {
+        _prefix = prefix;
         if (!File.Exists(safetensorsPath))
             throw new FileNotFoundException($"CosyVoice HiFT model file not found: {safetensorsPath}");
 
@@ -94,14 +99,14 @@ public sealed class CosyVoiceHiftWeights : IDisposable, IHiFTVocoderWeights
         MSourceLinearBias = GetTensor("m_source.l_linear.bias");
     }
 
-    public float[] GetTensor(string name) => Loader.ReadF32(name);
+    public float[] GetTensor(string name) => Loader.ReadF32(_prefix + name);
 
     /// <summary>Folds PyTorch's parametrized weight_norm (original0=g magnitude [outCh,1,1], original1=v direction [outCh,inCh,K]) into a plain conv weight: w[o,i,k] = g[o] * v[o,i,k] / ||v[o,:,:]||_2.</summary>
     public float[] GetFoldedConvWeight(string prefix)
     {
         var g = GetTensor($"{prefix}.parametrizations.weight.original0");
         var v = GetTensor($"{prefix}.parametrizations.weight.original1");
-        int[] vShape = Loader.GetShape($"{prefix}.parametrizations.weight.original1");
+        int[] vShape = Loader.GetShape($"{_prefix}{prefix}.parametrizations.weight.original1");
         int outCh = vShape[0];
         int perChannel = v.Length / outCh;
 

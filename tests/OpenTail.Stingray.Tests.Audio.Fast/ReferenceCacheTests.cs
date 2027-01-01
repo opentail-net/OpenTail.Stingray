@@ -1,8 +1,6 @@
-using OpenTail.Stingray.Audio.CosyVoice;
-
 namespace OpenTail.Stingray.Tests.Audio.Fast;
 
-public sealed class CosyVoice2ReferenceCacheTests
+public sealed class ReferenceCacheTests
 {
     [Fact]
     public void ReusesOnlyTheMostRecentUnchangedFile()
@@ -14,7 +12,7 @@ public sealed class CosyVoice2ReferenceCacheTests
         {
             File.WriteAllText(first, "a");
             File.WriteAllText(second, "b");
-            var cache = new CosyVoice2ReferenceCache();
+            var cache = new ReferenceCache<(float[] Speaker, float[] Mel, int[] Tokens)>();
             int calls = 0;
             (float[] Speaker, float[] Mel, int[] Tokens) Extract(string _)
             {
@@ -52,7 +50,7 @@ public sealed class CosyVoice2ReferenceCacheTests
         {
             File.WriteAllText(first, "a");
             File.WriteAllText(second, "b");
-            var cache = new CosyVoice2ReferenceCache();
+            var cache = new ReferenceCache<(float[] Speaker, float[] Mel, int[] Tokens)>();
             var initial = cache.Get(first, _ => ([1], [2], [3]));
             Assert.Throws<InvalidOperationException>(() => cache.Get(second, _ => throw new InvalidOperationException()));
             var repeated = cache.Get(first, _ => throw new InvalidOperationException());

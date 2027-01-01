@@ -1,7 +1,5 @@
 
-using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Chatterbox;
 
@@ -44,79 +42,24 @@ public static class ChatterboxCfmDecoder
     {
         int mel = w.DecOutChannels; // 80
 
-        var x = new float[mel * t];
-        for (int i = 0; i < x.Length; i++) x[i] = SampleGaussian(rng);
+        float[] x = CosyVoice.CosyVoiceCfmDecoder.Noise(mel * t, rng);
 
         var tSpan = new float[nSteps + 1];
         for (int i = 0; i <= nSteps; i++) tSpan[i] = (float)i / nSteps;
 
-        var muZeros = new float[mu.Length];
-        var condZeros = new float[cond.Length];
-        var spkZeros = new float[spkEmbed.Length];
-        const float cfgRate = 0.7f;
-
+        // One pass a step and no guidance: this network was trained on guided output (the maker's basic_euler).
         for (int step = 0; step < nSteps; step++)
         {
-            float tCur = tSpan[step];
-            float tNext = tSpan[step + 1];
-            var timeEmb = MeanflowTimeEmbed(w, tCur, tNext);
-            float[] dxdtCond = null!;
-            float[] dxdtUncond = null!;
-
-            // Both the CPU and GPU-backed paths run cond/uncond sequentially. IComputeBackend
-            // implementations (e.g. VulkanBackend) are not documented/verified thread-safe for
-            // concurrent dispatch from two threads onto the same instance, and the CPU path's
-            // Parallel.Invoke concurrency was found to be a genuine data race too (2026-09-05:
-            // running the two RunEstimator calls concurrently on the same shared weight objects
-            // produced NaN and enormous garbage values that varied nondeterministically across
-            // otherwise-identical, same-seed runs -- CfmUNetKernels.RunEstimator's internal
-            // Parallel.For loops were verified index-disjoint on their own, so the race is in
-            // running two full concurrent RunEstimator invocations against it, not in one; making
-            // both branches sequential removes the race for a small, worthwhile perf cost).
-            dxdtCond = CfmUNetKernels.RunEstimator(
+            float[] change = CfmUNetKernels.RunEstimator(
                 w.DownStage, (IUnetStageWeights[])w.MidStages, w.UpStage,
                 w.FinalBlockConvWeight, w.FinalBlockConvBias, w.FinalBlockLnWeight, w.FinalBlockLnBias,
                 w.FinalProjWeight, w.FinalProjBias,
-                x, mu, cond, spkEmbed, timeEmb,
+                x, mu, cond, spkEmbed, MeanflowTimeEmbed(w, tSpan[step], tSpan[step + 1]),
                 t, mel, w.DecChannels, w.DecNumHeads, w.DecHeadDim, backend);
-            dxdtUncond = CfmUNetKernels.RunEstimator(
-                w.DownStage, (IUnetStageWeights[])w.MidStages, w.UpStage,
-                w.FinalBlockConvWeight, w.FinalBlockConvBias, w.FinalBlockLnWeight, w.FinalBlockLnBias,
-                w.FinalProjWeight, w.FinalProjBias,
-                x, muZeros, condZeros, spkZeros, timeEmb,
-                t, mel, w.DecChannels, w.DecNumHeads, w.DecHeadDim, backend);
-
-            float dt = tNext - tCur;
-            float factorCond = (1f + cfgRate) * dt;
-            float factorUncond = -cfgRate * dt;
-
-            int vLen = Vector<float>.Count;
-            int limit = x.Length - (x.Length % vLen);
-            var vFactorCond = new Vector<float>(factorCond);
-            var vFactorUncond = new Vector<float>(factorUncond);
-
-            for (int i = 0; i < limit; i += vLen)
-            {
-                var vx = new Vector<float>(x, i);
-                var vc = new Vector<float>(dxdtCond, i);
-                var vu = new Vector<float>(dxdtUncond, i);
-                var vRes = vx + vc * vFactorCond + vu * vFactorUncond;
-                vRes.CopyTo(x, i);
-            }
-            for (int i = limit; i < x.Length; i++)
-            {
-                x[i] += factorCond * dxdtCond[i] + factorUncond * dxdtUncond[i];
-            }
+            System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(change, tSpan[step + 1] - tSpan[step], x, x);
         }
 
         return x;
-    }
-
-    private static float SampleGaussian(Random rng)
-    {
-        double u1 = Math.Max(1e-12, rng.NextDouble());
-        double u2 = rng.NextDouble();
-        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
     }
 
     /// <summary>
@@ -137,33 +80,13 @@ public static class ChatterboxCfmDecoder
         Array.Copy(tEmb, 0, concat, 0, timeEmbedDim);
         Array.Copy(rEmb, 0, concat, timeEmbedDim, timeEmbedDim);
 
-        return LinearNoBias(concat, w.TimeMixerWeight, timeEmbedDim * 2, timeEmbedDim);
+        return DenseKernels.LinearNoBias(concat, w.TimeMixerWeight, timeEmbedDim * 2, timeEmbedDim);
     }
 
     private static float[] TimeMlp(ChatterboxS3GenWeights w, float[] emb, int timeEmbedDim)
     {
-        var h = Linear(emb, w.TimeMlpLinear1Weight, w.TimeMlpLinear1Bias, w.DecInChannels, timeEmbedDim);
-        Primitives.DenseKernels.SiluInPlace(h);
-        return Linear(h, w.TimeMlpLinear2Weight, w.TimeMlpLinear2Bias, timeEmbedDim, timeEmbedDim);
-    }
-
-    private static unsafe float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* w = weight, b = bias, x = input, y = output)
-        {
-            Cpu.SimdKernels.MatVecF32(y, w, b, x, outDim, inDim);
-        }
-        return output;
-    }
-
-    private static unsafe float[] LinearNoBias(float[] input, float[] weight, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* w = weight, x = input, y = output)
-        {
-            Cpu.SimdKernels.MatVecF32(y, w, x, outDim, inDim);
-        }
-        return output;
+        var h = DenseKernels.Linear(emb, w.TimeMlpLinear1Weight, w.TimeMlpLinear1Bias, w.DecInChannels, timeEmbedDim);
+        DenseKernels.SiluInPlace(h);
+        return DenseKernels.Linear(h, w.TimeMlpLinear2Weight, w.TimeMlpLinear2Bias, timeEmbedDim, timeEmbedDim);
     }
 }

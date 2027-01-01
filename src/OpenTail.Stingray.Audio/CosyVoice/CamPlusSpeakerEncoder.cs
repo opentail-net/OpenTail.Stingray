@@ -33,6 +33,7 @@ public static class CamPlusSpeakerEncoder
     private const float Preemph = 0.97f;
     private const float LowFreqHz = 20f;
     private const float HighFreqHz = 8000f;
+    private const float LeastEnergy = 1.1920929e-7f; // torchaudio's kaldi.fbank, which the makers of CosyVoice and Chatterbox call; cosyvoice.cpp has 1e-10
 
     private static readonly float[] PoveyWindow = BuildPoveyWindow();
     private static readonly float[] MelFilterbank = BuildMelFilterbank();
@@ -96,7 +97,7 @@ public static class CamPlusSpeakerEncoder
 
             SpectralKernels.ComputePowerSpectrum(frame, powerSpectrum);
 
-            // 4. Mel-filterbank projection + log energy (floor 1e-10, matching the reference).
+            // 4. Mel-filterbank projection + log energy.
             for (int m = 0; m < NumMelBins; m++)
             {
                 float energy = 0f;
@@ -104,7 +105,7 @@ public static class CamPlusSpeakerEncoder
                 for (int k = 0; k < powerSpectrum.Length; k++)
                     energy += powerSpectrum[k] * MelFilterbank[fbBase + k];
 
-                feat[f * NumMelBins + m] = MathF.Log(Math.Max(1e-10f, energy));
+                feat[f * NumMelBins + m] = MathF.Log(Math.Max(LeastEnergy, energy));
             }
         }
 

@@ -82,7 +82,7 @@ endings ([STATUS.md](STATUS.md) rates it partial). Use CosyVoice 3, Piper, Kokor
 instead.
 
 **Text-to-speech is slower than real time.** That is expected for the larger engines on a CPU
-(Kokoro about 1.3x, Chatterbox 2x, Parler 7x, Fish Speech 11x of the audio length on the reference
+(Kokoro about 1.3x, Chatterbox 2x and its Turbo version 1x, Parler 7x, Fish Speech 11x of the audio length on the reference
 machine). Piper is faster than real time.
 
 ## Diagnostics

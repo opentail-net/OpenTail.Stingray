@@ -11,14 +11,13 @@ public sealed class ConformerKernelsTests
     private float[][] Rows(int rows, int columns) => [.. Enumerable.Range(0, rows).Select(_ => Values(columns))];
 
     [Theory]
-    [InlineData(37, false, true)]
-    [InlineData(37, true, true)] // each query sees its own block of four and the block before it
-    [InlineData(37, false, false)] // S3Gen: one position per key
-    [InlineData(1, false, true)]
-    public void RelPosAttention_matches_the_definition(int t, bool window, bool shift)
+    [InlineData(37, false)]
+    [InlineData(37, true)] // each query sees its own block of four and the block before it
+    [InlineData(1, false)]
+    public void RelPosAttention_matches_the_definition(int t, bool window)
     {
         const int heads = 3, headDim = 20, dim = heads * headDim;
-        float[][] q = Rows(t, dim), k = Rows(t, dim), v = Rows(t, dim), r = Rows(shift ? 2 * t - 1 : t, dim);
+        float[][] q = Rows(t, dim), k = Rows(t, dim), v = Rows(t, dim), r = Rows(2 * t - 1, dim);
         float[] biasU = Values(dim), biasV = Values(dim);
         (int From, int To) Keys(int i) => window ? (Math.Max(0, i / 4 - 1) * 4, Math.Min(t, (i / 4 + 1) * 4)) : (0, t);
         var actual = ConformerKernels.RelPosAttention(q, k, v, r, biasU, biasV, heads, headDim, window ? Keys : null);
@@ -32,13 +31,26 @@ public sealed class ConformerKernelsTests
                 {
                     double score = 0;
                     for (int d = h * headDim; d < (h + 1) * headDim; d++)
-                        score += ((double)q[i][d] + biasU[d]) * k[j][d] + ((double)q[i][d] + biasV[d]) * r[shift ? t - 1 - i + j : j][d];
+                        score += ((double)q[i][d] + biasU[d]) * k[j][d] + ((double)q[i][d] + biasV[d]) * r[t - 1 - i + j][d];
                     weights[j] = Math.Exp(score / Math.Sqrt(headDim));
                 }
                 double sum = weights.Sum();
                 for (int d = h * headDim; d < (h + 1) * headDim; d++)
                     Assert.Equal(Enumerable.Range(from, to - from).Sum(j => weights[j] / sum * v[j][d]), actual[i][d], 1e-5);
             }
+    }
+
+    [Fact]
+    public void Conv2d_can_move_slower_across_than_down() // CAM++: only the bands get fewer
+    {
+        const int inCh = 2, outCh = 3, height = 9, width = 7, kernel = 3;
+        float[] x = Values(inCh * height * width), weight = Values(outCh * inCh * kernel * kernel);
+        float[] every = ConformerKernels.Conv2d(x, inCh, height, width, weight, null, outCh, kernel, 1, 1, 1, out _, out _);
+        float[] actual = ConformerKernels.Conv2d(x, inCh, height, width, weight, null, outCh, kernel, 2, 1, 1, out int rows, out int columns, columnStride: 1);
+        Assert.Equal((5, 7), (rows, columns));
+        for (int o = 0; o < outCh; o++)
+            for (int row = 0; row < rows; row++)
+                for (int column = 0; column < columns; column++) Assert.Equal(every[(o * height + 2 * row) * width + column], actual[(o * rows + row) * columns + column], 1e-5);
     }
 
     [Theory]

@@ -74,6 +74,9 @@ public sealed class ChatterboxPipeline : ITextToSpeechPipeline
         {
             return new AudioGenerationResult([], DefaultSampleRate);
         }
+        if (!string.IsNullOrWhiteSpace(request.Language) && !request.Language.Trim().StartsWith("en", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"Chatterbox Turbo speaks English only (asked for '{request.Language}'). The original Chatterbox speaks 23 languages.");
+        if (!string.IsNullOrEmpty(request.ReferenceAudioPath)) throw new ArgumentException("Chatterbox Turbo speaks with its own voice only. The original Chatterbox copies a voice from a clip.");
 
         // 1. Text Tokenization
         int[] textTokens = _tokenizer.Encode(request.Text);

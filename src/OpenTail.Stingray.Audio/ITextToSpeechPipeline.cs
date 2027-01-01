@@ -43,6 +43,9 @@ public record AudioGenerationRequest
     /// <summary>Steps of the flow-matching engines that let the caller choose (F5-TTS, VoxCPM2, VibeVoice). Null keeps the engine's default; other engines ignore it.</summary>
     public int? Steps { get; init; }
 
+    /// <summary>The language of the text, such as <c>de</c> or <c>pt-BR</c>, for engines that speak several and must be told (the original Chatterbox). Null is the engine's default.</summary>
+    public string? Language { get; init; }
+
     /// <summary>Optional Phonon model controls. Other engines do not use these settings.</summary>
     public Phonon.PhononOptions? Phonon { get; init; }
 }

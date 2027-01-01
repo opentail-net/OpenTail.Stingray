@@ -25,7 +25,7 @@ public static class CosyVoiceSpeechTokenizer
     public const int HopLength = 160;
     public const int NumMels = 128;
 
-    private static readonly Lazy<float[][]> s_melBasis = new(() => BuildMelBasis(SampleRate, Nfft, NumMels, 0.0f, 8000.0f));
+    private static readonly Lazy<float[][]> s_melBasis = new(() => CosyVoiceMelExtractor.BuildMelBasis(SampleRate, Nfft, NumMels, 0.0f, 8000.0f));
     private static readonly Lazy<float[]> s_hannWindow = new(() => BuildHannWindow(WinLength));
 
     /// <summary>
@@ -61,41 +61,7 @@ public static class CosyVoiceSpeechTokenizer
         // PyTorch's reflect padding requires the input to exceed the padding size.
         if (numFrames <= 0 || len <= Nfft / 2) return ([], 0);
 
-        var padded = new float[len + Nfft];
-        for (int i = 0; i < Nfft / 2; i++)
-        {
-            padded[i] = pcm16k[Nfft / 2 - i];
-            padded[i + len + Nfft / 2] = pcm16k[len - 2 - i];
-        }
-        pcm16k.CopyTo(padded.AsSpan(Nfft / 2, len));
-
-        var hann = s_hannWindow.Value;
-        var melBasis = s_melBasis.Value;
-        int numBins = Nfft / 2 + 1; // 201
-
-        var mel = new float[NumMels * numFrames]; // channel-first [128, T]
-        var windowed = new float[WinLength];
-        var power = new float[numBins];
-
-        for (int f = 0; f < numFrames; f++)
-        {
-            int off = f * HopLength;
-            for (int n = 0; n < WinLength; n++)
-                windowed[n] = padded[off + n] * hann[n];
-
-            SpectralKernels.ComputePowerSpectrum(windowed, power);
-
-            for (int m = 0; m < NumMels; m++)
-            {
-                float energy = 0f;
-                var basisRow = melBasis[m];
-                for (int k = 0; k < numBins; k++)
-                    energy += power[k] * basisRow[k];
-
-                mel[m * numFrames + f] = energy;
-            }
-        }
-
+        float[] mel = MelEnergies(pcm16k, numFrames, s_melBasis.Value);
         float maxValue = float.NegativeInfinity;
         for (int i = 0; i < mel.Length; i++)
         {
@@ -114,74 +80,34 @@ public static class CosyVoiceSpeechTokenizer
         return (mel, numFrames);
     }
 
+    /// <summary>The power spectrogram in mel bands, [band, frame]: frames of 25 ms every 10 ms, the first one centred on the first sample, with the sound mirrored beyond both ends.</summary>
+    internal static float[] MelEnergies(ReadOnlySpan<float> pcm16k, int frames, float[][] bands)
+    {
+        int len = pcm16k.Length;
+        var padded = new float[len + Nfft];
+        for (int i = 0; i < Nfft / 2; i++)
+        {
+            padded[i] = pcm16k[Nfft / 2 - i];
+            padded[i + len + Nfft / 2] = pcm16k[len - 2 - i];
+        }
+        pcm16k.CopyTo(padded.AsSpan(Nfft / 2, len));
+
+        var mel = new float[bands.Length * frames];
+        Parallel.For(0, frames, f =>
+        {
+            float[] windowed = new float[WinLength], power = new float[Nfft / 2 + 1];
+            TensorPrimitives.Multiply(padded.AsSpan(f * HopLength, WinLength), s_hannWindow.Value, windowed);
+            SpectralKernels.ComputePowerSpectrum(windowed, power);
+            for (int m = 0; m < bands.Length; m++) mel[m * frames + f] = TensorPrimitives.Dot<float>(power, bands[m]);
+        });
+        return mel;
+    }
+
     private static float[] BuildHannWindow(int winLength)
     {
         var w = new float[winLength];
         for (int i = 0; i < winLength; i++)
             w[i] = 0.5f * (1.0f - MathF.Cos(2.0f * MathF.PI * i / winLength));
         return w;
-    }
-
-    private static float HzToMel(float freq)
-    {
-        const float fMin = 0.0f;
-        const float fSp = 200.0f / 3.0f;
-        const float minLogHz = 1000.0f;
-        const float minLogMel = (minLogHz - fMin) / fSp;
-        float logstep = MathF.Log(6.4f) / 27.0f;
-
-        return freq >= minLogHz
-            ? minLogMel + MathF.Log(freq / minLogHz) / logstep
-            : (freq - fMin) / fSp;
-    }
-
-    private static float MelToHz(float mel)
-    {
-        const float fMin = 0.0f;
-        const float fSp = 200.0f / 3.0f;
-        const float minLogHz = 1000.0f;
-        const float minLogMel = (minLogHz - fMin) / fSp;
-        float logstep = MathF.Log(6.4f) / 27.0f;
-
-        return mel >= minLogMel
-            ? minLogHz * MathF.Exp(logstep * (mel - minLogMel))
-            : mel * fSp + fMin;
-    }
-
-    private static float[][] BuildMelBasis(float sr, int nfft, int numMels, float fmin, float fmax)
-    {
-        int numBins = nfft / 2 + 1;
-        float melFmin = HzToMel(fmin);
-        float melFmax = HzToMel(fmax);
-        float step = (melFmax - melFmin) / (numMels + 1);
-
-        var melF = new float[numMels + 2];
-        for (int i = 0; i < numMels + 2; i++)
-            melF[i] = MelToHz(melFmin + i * step);
-
-        var fdiff = new float[numMels + 1];
-        for (int i = 0; i < numMels + 1; i++)
-            fdiff[i] = melF[i + 1] - melF[i];
-
-        var fftFreqs = new float[numBins];
-        for (int i = 0; i < numBins; i++)
-            fftFreqs[i] = i * sr / nfft;
-
-        var basis = new float[numMels][];
-        for (int i = 0; i < numMels; i++)
-        {
-            basis[i] = new float[numBins];
-            float enorm = 2.0f / (melF[i + 2] - melF[i]);
-
-            for (int j = 0; j < numBins; j++)
-            {
-                float lower = -(melF[i] - fftFreqs[j]) / fdiff[i];
-                float upper = (melF[i + 2] - fftFreqs[j]) / fdiff[i + 1];
-                float val = MathF.Max(0.0f, MathF.Min(lower, upper));
-                basis[i][j] = val * enorm;
-            }
-        }
-
-        return basis;
     }
 }

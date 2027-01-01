@@ -61,21 +61,26 @@ public sealed class CosyVoiceFlowWeights : IDisposable, IS3GenFlowEncoderWeights
     IS3GenConformerLayerWeights[] IS3GenFlowEncoderWeights.EncLayers => (IS3GenConformerLayerWeights[])EncLayers;
     IS3GenConformerLayerWeights[] IS3GenFlowEncoderWeights.UpEncLayers => (IS3GenConformerLayerWeights[])UpEncLayers;
 
-    public CosyVoiceFlowWeights(string safetensorsPath)
+    private readonly string _prefix;
+
+    /// <param name="safetensorsPath">The file with the weights.</param>
+    /// <param name="prefix">What stands in front of every name: nothing in CosyVoice 2's own file, <c>flow.</c> in Chatterbox's <c>s3gen</c>, which is the same network.</param>
+    public CosyVoiceFlowWeights(string safetensorsPath, string prefix = "")
     {
+        _prefix = prefix;
         if (!File.Exists(safetensorsPath))
             throw new FileNotFoundException($"CosyVoice flow model file not found: {safetensorsPath}");
 
         Loader = SafetensorsLoader.Open(safetensorsPath);
 
         InputEmbeddingWeight = GetTensor("input_embedding.weight");
-        int[] embShape = Loader.GetShape("input_embedding.weight");
+        int[] embShape = GetShape("input_embedding.weight");
         SpeechVocabSize = embShape[0];
         HiddenDim = embShape[1];
 
         SpkEmbedAffineWeight = GetTensor("spk_embed_affine_layer.weight");
         SpkEmbedAffineBias = GetTensor("spk_embed_affine_layer.bias");
-        int[] spkShape = Loader.GetShape("spk_embed_affine_layer.weight");
+        int[] spkShape = GetShape("spk_embed_affine_layer.weight");
         MelChannels = spkShape[0];
         SpkEmbedDim = spkShape[1];
 
@@ -113,22 +118,24 @@ public sealed class CosyVoiceFlowWeights : IDisposable, IS3GenFlowEncoderWeights
         for (int i = 0; i < NumUpEncoders; i++)
             UpEncLayers[i] = new CosyVoiceFlowLayerWeights(this, $"encoder.up_encoders.{i}");
 
-        int[] qShape = Loader.GetShape("encoder.encoders.0.self_attn.linear_q.weight");
-        int[] posBiasShape = Loader.GetShape("encoder.encoders.0.self_attn.pos_bias_u");
+        int[] qShape = GetShape("encoder.encoders.0.self_attn.linear_q.weight");
+        int[] posBiasShape = GetShape("encoder.encoders.0.self_attn.pos_bias_u");
         NumHeads = posBiasShape[0];
         HeadDim = posBiasShape[1];
-        int[] ffnShape = Loader.GetShape("encoder.encoders.0.feed_forward.w_1.weight");
+        int[] ffnShape = GetShape("encoder.encoders.0.feed_forward.w_1.weight");
         FfnDim = ffnShape[0];
     }
 
     private int CountLayers(string prefix)
     {
         int n = 0;
-        while (Loader.Contains($"{prefix}{n}.norm_mha.weight")) n++;
+        while (Loader.Contains($"{_prefix}{prefix}{n}.norm_mha.weight")) n++;
         return n;
     }
 
-    public float[] GetTensor(string name) => Loader.ReadF32(name);
+    public float[] GetTensor(string name) => Loader.ReadF32(_prefix + name);
+
+    private int[] GetShape(string name) => Loader.GetShape(_prefix + name);
 
     public void Dispose() => Loader.Dispose();
 }

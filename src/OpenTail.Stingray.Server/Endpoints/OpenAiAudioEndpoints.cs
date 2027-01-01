@@ -77,11 +77,6 @@ public static class OpenAiAudioEndpoints
                 await Lfm3NativeSpeech.HandleAsync(ctx, req);
                 return;
             }
-            if (req.Language is not null)
-            {
-                await WriteSpeechErrorAsync(ctx, 400, "invalid_request_error", "'language' is only supported by native LFM3 speech.");
-                return;
-            }
             string? engine = TtsEngines.Canonical(requested);
             if (engine is null)
             {
@@ -155,6 +150,7 @@ public static class OpenAiAudioEndpoints
                         Instructions = engine == "parler" ? (req.Instructions ?? req.Voice) : engine == "qwentts" ? req.Instructions : null,
                         ReferenceAudioPath = referencePath,
                         ReferenceText = req.ReferenceText,
+                        Language = req.Language,
                     }, ctx);
                 }
                 catch (SpeechModelUnavailableException ex)

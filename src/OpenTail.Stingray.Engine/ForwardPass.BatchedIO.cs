@@ -161,7 +161,24 @@ public sealed unsafe partial class ForwardPass
     /// <param name="positions">Current decode position for each sequence (= cache.Length before this call).</param>
     /// <param name="caches">Per-sequence KV cache (length N).</param>
     /// <returns>Logits array for each sequence (length N × VocabSize).</returns>
-    public float[][] BatchForwardMulti(int[] tokens, int[] positions, PagedKvCache[] caches)
+    public float[][] BatchForwardMulti(int[] tokens, int[] positions, PagedKvCache[] caches) => BatchForward(tokens, null, positions, caches);
+
+    /// <summary>
+    /// <see cref="BatchForwardMulti"/> for sequences that go on with ready-made rows instead of tokens, as in <see cref="ForwardEmbedding"/>. Where the
+    /// weights are large for the memory, as with two guided rows over 8-bit weights, this reads them once instead of once for each row.
+    /// </summary>
+    /// <param name="rows">One row for each sequence, one after the other, each as wide as the model.</param>
+    /// <param name="positions">Each sequence's position.</param>
+    /// <param name="caches">Each sequence's cache, from <see cref="CreateCache"/>.</param>
+    public float[][] BatchForwardEmbeddings(ReadOnlySpan<float> rows, int[] positions, PagedKvCache[] caches)
+    {
+        if (rows.Length != positions.Length * _embDim) throw new ArgumentException($"rows must hold {positions.Length} x {_embDim} values.", nameof(rows));
+        if (_hp.ScaleRawEmbeddings || _embNormW is not null || _hp.HasPerLayerTokenEmbd || _hp.InputEmbeddingRmsNorm)
+            throw new NotSupportedException("BatchForwardEmbeddings does not prepare rows the way this model needs; use ForwardEmbedding.");
+        fixed (float* p = rows) return BatchForward(null, p, positions, caches);
+    }
+
+    private float[][] BatchForward(int[]? tokens, float* rows, int[] positions, PagedKvCache[] caches)
     {
         if (_tqKvCache != null)
             throw new NotSupportedException("BatchForwardMulti is not supported when TurboQuant KV cache is enabled.");
@@ -173,7 +190,7 @@ public sealed unsafe partial class ForwardPass
         if (_perTokenTrunkOnly)
             throw new NotSupportedException(
                 "BatchForwardMulti does not support the attention output gate / embedding norm (muse-glimmer) yet.");
-        int N = tokens.Length;
+        int N = positions.Length;
         if (N == 0) return Array.Empty<float[]>();
         int qDim = _numHeads * _headDim;
         int kvDim = _numKvHeads * _headDim;
@@ -186,7 +203,10 @@ public sealed unsafe partial class ForwardPass
         try
         {
             for (int n = 0; n < N; n++)
-                EmbedTokenInto(tokens[n], batchHidden + (long)n * _embDim, positions[n]);
+            {
+                if (tokens is null) Copy(batchHidden + (long)n * _embDim, rows + (long)n * _embDim, _embDim);
+                else EmbedTokenInto(tokens[n], batchHidden + (long)n * _embDim, positions[n]);
+            }
             var batchNorm = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _embDim * sizeof(float)));
             var batchQ = (float*)NativeMemory.AllocZeroed((nuint)((long)N * qDim * sizeof(float)));
             var batchK = (float*)NativeMemory.AllocZeroed((nuint)((long)N * kvDim * sizeof(float)));

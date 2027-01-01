@@ -123,6 +123,7 @@ public static class HiFTVocoderKernels
         randIniRadians[0] = 0f;
         for (int h = 1; h < dim; h++) randIniRadians[h] = (float)(rng.NextDouble() * 2.0 * Math.PI);
 
+        // The makers hold the pitch for a whole frame. Gliding to the next one sounds better: 4.26 against 4.16 by UTMOS for the original Chatterbox, as good or better in all 12 pairs, and level for Turbo (24 pairs, 2027-01-01).
         var f0Upsampled = new float[sampleLen];
         for (int ti = 0; ti < t; ti++)
         {

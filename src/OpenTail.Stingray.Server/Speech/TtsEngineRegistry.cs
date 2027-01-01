@@ -36,7 +36,8 @@ public sealed record TtsEngineCapabilities(
     bool Seed,
     bool ReferenceAudio,
     bool Instructions,
-    string Note);
+    string Note,
+    bool Language = false);
 
 /// <summary>The capability table of every speech engine the server can serve, one row per engine, from what each pipeline reads.</summary>
 public static class TtsEngineCatalog
@@ -51,8 +52,9 @@ public static class TtsEngineCatalog
             "One voice per model file: the model is the voice."),
         "melo" => new(true, true, true, false, false,
             "Speaker names EN-US, EN-BR, ZH (the CLI help lists them)."),
-        "chatterbox" => new(true, false, true, false, false,
-            "Preset voice resemble_default. Speed and reference-clip cloning are not wired in this port."),
+        "chatterbox" => new(true, false, true, true, false,
+            "Turbo (one .gguf file) speaks English with its own voice. The original (its maker's folder) speaks 23 languages ('language' names one, such as de or pt; English by default) and copies a voice from a reference clip " +
+            "of about ten seconds. Preset voice resemble_default. Speed is not wired.", Language: true),
         "f5tts" => new(false, true, true, true, false,
             "Voice cloning from a reference clip: send the clip and its exact transcript (reference_text). No named voices."),
         "orpheus" => new(true, false, true, false, false,
@@ -115,7 +117,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
             ? modelPath + ".json" : modelPath),
         "phonon" => PhononPipeline.Load(modelPath, "default"),
         "melo" => MeloPipeline.Load(modelPath),
-        "chatterbox" => ChatterboxPipeline.Load(modelPath),
+        "chatterbox" => ChatterboxMultilingualPipeline.LoadEither(modelPath),
         "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
         "orpheus" => OrpheusPipeline.Load(modelPath),
         "parler" => ParlerFullPipeline.Load(modelPath, auxiliaryPath),

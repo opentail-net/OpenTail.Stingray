@@ -23,7 +23,7 @@ public sealed class CosyVoice2Pipeline : IDisposable
     private readonly CosyVoiceHiftWeights _hiftWeights;
     private readonly string? _campplusOnnxPath;
     private readonly string? _speechTokenizerOnnxPath;
-    private readonly CosyVoice2ReferenceCache _referenceCache = new();
+    private readonly ReferenceCache<(float[] Speaker, float[] Mel, int[] Tokens)> _referenceCache = new();
 
     private CosyVoice2Pipeline(CosyVoiceLlmTensorSource llmSource, string tokenizerDir, CosyVoiceFlowWeights flowWeights, CosyVoiceCfmDecoderWeights cfmWeights, CosyVoiceHiftWeights hiftWeights, string? campplusOnnxPath, string? speechTokenizerOnnxPath)
     {
@@ -91,7 +91,6 @@ public sealed class CosyVoice2Pipeline : IDisposable
     public float[] Generate(string text, int maxNewSpeechTokens = 200, int odeSteps = 10, int? seed = null,
         string? referenceAudioPath = null, string? referenceText = null)
     {
-        const int melDim = CosyVoiceCfmDecoderWeights.OutChannels;
 
         var xvector = new float[_flowWeights.SpkEmbedDim];
         int[] promptTokens = [];
@@ -109,32 +108,7 @@ public sealed class CosyVoice2Pipeline : IDisposable
             maxNewTokens: maxNewSpeechTokens, rng: new Random(seed ?? 0));
         if (speechTokens.Length == 0) return [];
 
-        var (mu, totalFrames) = CosyVoiceFlowEncoder.Forward(_flowWeights, promptTokens, speechTokens);
-        var spkEmbed = CosyVoiceFlowEncoder.ProjectSpeakerEmbedding(_flowWeights, xvector);
-
-        int promptFrames = Math.Min(refMel.Length / melDim, totalFrames);
-        float[]? cond = null;
-        if (promptFrames > 0)
-        {
-            cond = new float[melDim * totalFrames]; // channel-first [80, t]
-            for (int f = 0; f < promptFrames; f++)
-                for (int c = 0; c < melDim; c++)
-                    cond[c * totalFrames + f] = refMel[f * melDim + c];
-        }
-
-        var rng = new Random(seed ?? 0);
-        var mel = CosyVoiceCfmDecoder.Generate(_cfmWeights, mu, spkEmbed, totalFrames, rng, odeSteps, cond);
-
-        int targetFrames = totalFrames - promptFrames;
-        if (targetFrames <= 0) return [];
-        if (promptFrames > 0)
-        {
-            var target = new float[melDim * targetFrames];
-            for (int c = 0; c < melDim; c++)
-                Array.Copy(mel, c * totalFrames + promptFrames, target, c * targetFrames, targetFrames);
-            mel = target;
-        }
-        return CosyVoiceHiftVocoder.Generate(_hiftWeights, mel, targetFrames, rng);
+        return CosyVoiceSoundDecoder.Generate(_flowWeights, _cfmWeights, _hiftWeights, xvector, promptTokens, refMel, speechTokens, odeSteps, new Random(seed ?? 0));
     }
 
     private (float[] Speaker, float[] Mel, int[] Tokens) ExtractReference(string path)

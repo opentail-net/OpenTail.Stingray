@@ -1,5 +1,6 @@
 using System.Text;
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 
@@ -81,6 +82,43 @@ public sealed class FlintSinkForwardTests : IDisposable
         together.Forward(tokens[rows], rows);
         for (int d = 0; d < Hidden; d++) Assert.Equal(steps.LastHidden[d], together.LastHidden[d], 1e-4f);
         Assert.Throws<ArgumentException>(() => together.PrefillEmbeddings(embeddings, rows, 0, new float[Hidden]));
+    }
+
+    /// <summary>Two sequences that go on with the same row at the same place, as in guided speech, each get what they would get alone.</summary>
+    [Fact]
+    public void BatchForwardEmbeddings_GivesEachSequenceItsOwnScores()
+    {
+        using var model = GgufModel.Open(Build("pair.gguf", sinkValue: null));
+        var hp = ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
+        using var backend = new CpuBackend();
+        using var alone = new Engine.ForwardPass(model, backend, hp);
+        using var pair = new Engine.ForwardPass(model, backend, hp);
+        int[][] prompts = [[3, 7, 1], [5, 2, 8]];
+        int[] next = [9, 4];
+        using PagedKvCache first = pair.CreateCache(), second = pair.CreateCache();
+        PagedKvCache[] caches = [first, second];
+        for (int s = 0; s < 2; s++) pair.PrefillEmbeddingsWithCache(Rows(prompts[s]), 3, caches[s], 0);
+        var together = new List<float[][]>();
+        for (int i = 0; i < next.Length; i++) together.Add(pair.BatchForwardEmbeddings(Rows([next[i], next[i]]), [3 + i, 3 + i], caches));
+
+        for (int s = 0; s < 2; s++)
+        {
+            alone.ResetCache();
+            alone.PrefillEmbeddings(Rows(prompts[s]), 3, 0);
+            for (int i = 0; i < next.Length; i++)
+            {
+                float[] expected = alone.ForwardEmbedding(Rows([next[i]]), 3 + i).ToArray();
+                for (int v = 0; v < Vocab; v++) Assert.Equal(expected[v], together[i][s][v], 1e-4f);
+            }
+        }
+        Assert.Throws<ArgumentException>(() => pair.BatchForwardEmbeddings(new float[Hidden], [5, 5], caches));
+
+        float[] Rows(int[] tokens)
+        {
+            var rows = new float[tokens.Length * Hidden];
+            for (int i = 0; i < tokens.Length; i++) pair.TokenEmbedding(tokens[i], rows.AsSpan(i * Hidden, Hidden));
+            return rows;
+        }
     }
 
     [Fact]

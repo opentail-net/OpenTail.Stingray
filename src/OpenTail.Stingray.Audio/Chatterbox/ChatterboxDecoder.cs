@@ -124,7 +124,13 @@ public sealed class ChatterboxDecoder : IDisposable
         var wav = ChatterboxVocoder.Generate(w, melTail, mel2, rng);
         if (diag) ChatterboxPipeline.DiagLog($"  S3Gen vocoder: {sw!.ElapsedMilliseconds}ms, {mel2} generated mel frames, {wav.Length} samples");
 
-        // Official 40ms initial trim fade (20ms silence + 20ms cosine fade) to remove prompt spillover
+        FadeIn(wav);
+        return wav;
+    }
+
+    /// <summary>The maker's start of every clip: 20 ms of silence, then 20 ms of fading in, so that nothing of the reference clip is heard.</summary>
+    internal static void FadeIn(float[] wav)
+    {
         int nTrim = 24000 / 50; // 480 samples = 20ms
         int fadeLen = 2 * nTrim; // 960 samples = 40ms
         if (wav.Length >= fadeLen)
@@ -137,8 +143,6 @@ public sealed class ChatterboxDecoder : IDisposable
                 wav[nTrim + i] *= factor;
             }
         }
-
-        return wav;
     }
 
     // -----------------------------------------------------------------------

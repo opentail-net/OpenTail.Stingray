@@ -145,7 +145,7 @@ public sealed class CosyVoiceMelExtractor
             return mel * fSp + fMin;
     }
 
-    private static float[][] BuildMelBasis(float sr, int nfft, int numMels, float fmin, float fmax)
+    internal static float[][] BuildMelBasis(float sr, int nfft, int numMels, float fmin, float fmax)
     {
         int numBins = nfft / 2 + 1; // 961
         float melFmin = HzToMel(fmin);

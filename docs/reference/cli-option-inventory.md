@@ -3,7 +3,7 @@
 
 **Generated:** by `scripts/gen-cli-option-inventory.ps1`, which scans `[CommandOption]` /
 `[Description]` pairs under `src/OpenTail.Stingray.Cli`. Last regenerated **2026-12-27**, recording
-**358 option declarations** across 33 command files — the same count the
+**359 option declarations** across 33 command files — the same count the
 `StaticPlanConfigurationTests` guard enforces against source. (Reconciled 12 rows of drift, caught
 by CI failing `CliOptionInventory_DeclaredCountMatchesSource` on `main`: three new commands —
 `AdmitArchCommand`, `GenVisionScaffoldCommand` and `PullCommand`, see `docs/reference/061-coverage-tooling.md` —
@@ -209,7 +209,7 @@ hoc at each read site rather than in one place.
 
 | Option | Class | Description |
 |---|---|---|
-| `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev, the first Qwen-Image, Wan and HunyuanVideo run on the CPU unless told vulkan |
+| `--backend` | stable | Compute backend: auto (default), cuda, vulkan, cpu. FLUX.2 dev runs on the CPU unless told vulkan |
 | `--canny` |  | Make the edge drawing for a Canny ControlNet from --control-image |
 | `--cfg-scale` | stable | Guidance scale — not used for Z-Image (distilled), 1.0 for FLUX schnell, 3.5 for FLUX dev (default: auto) |
 | `--check` |  | Count in the finished picture what the prompt asks a number of (three bottles, two cats) and say where it differs. A Qwen3-VL looks at it: the model's own prompt reader, --qwen-encoder, or one in the folders beside the model, with its mmproj file |
@@ -561,6 +561,7 @@ hoc at each read site rather than in one place.
 | `--cosy-speech-tokenizer <PATH>` | stable | CosyVoice 2 speech tokenizer ONNX for reference audio. |
 | `--duration-delta <VALUE>` |  | Phonon speaking-rate conditioning. Negative is faster, positive slower. Try -0.3 or 0.3. |
 | `--engine <ENGINE>` | stable | TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice. |
+| `--language <CODE>` | stable | The language of the text, for the original Chatterbox: ar, da, de, el, en (default), es, fi, fr, he, hi, it, ja, ko, ms, nl, no, pl, pt, ru, sv, sw, tr or zh. |
 | `--model <PATH>` | stable | Custom model checkpoint path (.gguf, .onnx, or .safetensors). |
 | `--nfe <NFE>` | stable | Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 10. |
 | `--output <PATH>` | stable | Output destination path (.wav). Default: speech.wav. |
@@ -575,7 +576,7 @@ hoc at each read site rather than in one place.
 | `--phonon-normalize <MODE>` |  | Phonon text normalization: en (default) or none. |
 | `--phonon-voice-file <PATH>` |  | Register a compatible Phonon voice safetensors file. Use --voice to name it. |
 | `--prompt <TEXT>` | stable | Input text to synthesize into speech audio. |
-| `--ref-audio <PATH>` | stable | A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts). |
+| `--ref-audio <PATH>` | stable | A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts, and the original chatterbox). |
 | `--ref-text <TEXT>` | stable | The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them. |
 | `--seed <N>` | stable | RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it. |
 | `--speed <SPEED>` | stable | Speech generation speed multiplier. Default: 1.0. |

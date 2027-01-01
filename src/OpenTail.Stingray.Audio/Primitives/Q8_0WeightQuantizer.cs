@@ -32,20 +32,26 @@ public static class Q8_0WeightQuantizer
     }
 
     /// <summary>Quantizes a flat row-major [rows, cols] float32 matrix into real Q8_0 blocks.</summary>
-    public static byte[] Quantize(float[] source, int rows, int cols)
+    public static unsafe byte[] Quantize(float[] source, int rows, int cols)
     {
-        if (cols % 32 != 0) throw new ArgumentException($"Q8_0 requires cols % 32 == 0, got {cols}.");
-        int numBlocksPerRow = cols / 32;
+        ArgumentOutOfRangeException.ThrowIfLessThan(source.LongLength, (long)rows * cols);
         var dst = new byte[ByteSize(rows, cols)];
+        fixed (float* from = source) fixed (byte* to = dst) Quantize(from, rows, cols, to);
+        return dst;
+    }
+
+    /// <summary>The same, from and to memory outside the heap. <paramref name="target"/> holds <see cref="ByteSize"/> bytes.</summary>
+    public static unsafe void Quantize(float* source, int rows, int cols, byte* target)
+    {
+        int rowBytes = checked((int)ByteSize(1, cols));
 
         // Rows do not depend on each other: the bytes are the same for any number of threads.
         const int Rows = 16;
         Parallel.For(0, (rows + Rows - 1) / Rows, part =>
         {
             for (int r = part * Rows; r < Math.Min(rows, (part + 1) * Rows); r++)
-                QuantizeRow(source.AsSpan((int)((long)r * cols), cols), dst.AsSpan((int)(r * numBlocksPerRow * 34L), numBlocksPerRow * 34));
+                QuantizeRow(new ReadOnlySpan<float>(source + (long)r * cols, cols), new Span<byte>(target + (long)r * rowBytes, rowBytes));
         });
-        return dst;
     }
 
     private static void QuantizeRow(ReadOnlySpan<float> row, Span<byte> blocks)

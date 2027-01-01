@@ -57,12 +57,16 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? VoicesDir { get; init; }
 
         [CommandOption("--ref-audio <PATH>")]
-        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts).")]
+        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts, and the original chatterbox).")]
         public string? ReferenceAudioPath { get; init; }
 
         [CommandOption("--ref-text <TEXT>")]
         [Description("The words spoken in that clip. f5tts needs them; voxcpm2 copies more closely with them.")]
         public string? ReferenceText { get; init; }
+
+        [CommandOption("--language <CODE>")]
+        [Description("The language of the text, for the original Chatterbox: ar, da, de, el, en (default), es, fi, fr, he, hi, it, ja, ko, ms, nl, no, pl, pt, ru, sv, sw, tr or zh.")]
+        public string? Language { get; init; }
 
         [CommandOption("--cosy-flow <PATH>")]
         [Description("CosyVoice 2 flow safetensors.")]
@@ -248,7 +252,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "f5tts" => s.ModelPath is not null
                     ? F5TtsPipeline.Load(s.ModelPath, s.VocabPath, backend: gpuBackend)
                     : throw new ArgumentException("--model (-m) is required for the f5tts engine (path to .safetensors model file)."),
-                "chatterbox" => ChatterboxPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ChatterboxSearch), backend: gpuBackend),
+                // Turbo is one .gguf file; the original (23 languages) is its maker's folder.
+                "chatterbox" => ChatterboxMultilingualPipeline.LoadEither(s.ModelPath ?? ModelPathResolver.Resolve(ChatterboxSearch), gpuBackend),
                 "melo" => s.ModelPath is not null
                     ? MeloPipeline.Load(s.ModelPath)
                     : throw new ArgumentException("--model (-m) is required for the melo engine (path to model file)."),
@@ -338,6 +343,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 OutputPath = s.OutputPath,
                 ReferenceAudioPath = s.ReferenceAudioPath,
                 ReferenceText = s.ReferenceText,
+                Language = s.Language,
                 Seed = s.Seed,
                 Steps = s.Nfe,
                 Phonon = engine == "phonon" ? new PhononOptions

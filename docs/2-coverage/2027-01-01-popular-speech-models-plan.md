@@ -1,8 +1,10 @@
 # Five popular speech models: port plan
 
-Owner, 2027-01-01: "we need a plan to add cover for all these", then "I want the new models to be added more at this stage. Do that first." Chatterbox is being built; ticked boxes are done, the rest is not built. Why these five: [what audio.cpp covers beside us](2027-01-01-audio-cpp-coverage.md).
+Owner, 2027-01-01: "we need a plan to add cover for all these", then "I want the new models to be added more at this stage. Do that first." Chatterbox is finished (2027-01-01); ticked boxes are done, the rest is not built. Why these five: [what audio.cpp covers beside us](2027-01-01-audio-cpp-coverage.md).
 
 Facts come from the models' own pages and files on Hugging Face and from the source of audio.cpp at `4b3ff2cc`, all read on 2027-01-01. What was not checked is marked *to verify*.
+
+> **English is what counts (owner, 2027-01-01):** "I don't care so much about multilanguage support. Just English is ok. Existing languages are fine to keep." So each model is built and checked in English. A language that comes free with the model stays, marked as not checked; none gets text preparation of its own.
 
 ## The order, and why
 
@@ -30,7 +32,7 @@ One model at a time, each finished (checked, wired, timed, tidied) before the ne
 - [ ] `TtsEngineCatalog.For`: what the voice accepts (named voices, speed, seed, reference clip, instructions). The server refuses what is not listed, so the row must match what the code reads.
 - [ ] `TtsEngineRegistry` and `ServerEnvironmentOverrides`: `STINGRAY_TTS_<NAME>` and `_AUX`, with `KnownEnvironmentVariables`, `EnvironmentVariableClasses` and the inventory page (tests compare them).
 - [ ] `TtsCommand`: the model search, the engine switch and the help text, with the option inventory page.
-- [ ] `--language`: today's `AudioGenerationRequest` has no language. Chatterbox, Supertonic and ZONOS3 need one: add `string? Language`, null for the engine's default, and refuse it at the server for engines that do not read it.
+- [x] `--language` (done with Chatterbox): `AudioGenerationRequest` had no language. Chatterbox, Supertonic and ZONOS3 need one: add `string? Language`, null for the engine's default, and refuse it at the server for engines that do not read it.
 
 **A transcriber (4)** is an `ISpeechToTextPipeline`:
 
@@ -72,15 +74,20 @@ What it is: text goes to a Llama-shaped network of 30 layers, 1024 wide, 503 mil
 | CAM++ speaker vector and the speech tokenizer (118 million values) | only through ONNX Runtime for CosyVoice; here the weights are in `s3gen_v3`, so they need our own code |
 | Text: 2,454 kinds of token, a language tag; Chinese through a Cangjie table, Korean split into letters. For Japanese (kanji to hiragana), Hebrew (vowel signs) and Russian (stress marks) the maker uses other packages, and goes on without them when they are missing | no |
 
-- [ ] 1.1 T3 with the built-in voice (`conds.pt`), English first. Tokens equal to the reference with sampling off.
-- [ ] 1.2 The spectrogram network's 10 steps with guidance. Same tokens and noise give the same spectrogram.
-- [ ] 1.3 First whole sentence, then the languages that need no special text preparation.
-- [ ] 1.4 Voice copying: `ve`, CAM++, speech tokenizer, each against the reference. CosyVoice can then drop ONNX Runtime for the same two parts, if the results match.
-- [ ] 1.5 Chinese, Japanese, Korean, Hebrew. A language is offered only after its words were checked.
-- [ ] 1.6 The maker's guard against repeated or cut-off endings (`alignment_stream_analyzer.py`): it follows the text through three attention heads (layer 12 head 15, layer 13 head 11, layer 9 head 2), forbids the end before the text is said and forces it when the speech repeats. Our layers must hand out those three heads' weights.
-- [ ] 1.7 Turbo differs from the maker's code in two places, found while reading for this port (2027-01-01). Fix both, compare the words and the time before and after:
+- [x] 1.1 T3 with the built-in voice (`conds.pt`). With sampling off it writes the maker's own tokens, all 79 of an English sentence and all 69 of a French one (`ChatterboxMultilingualTests`, against the maker's Python code). Those two run at the file's full precision. By default the layers are kept in 8 bits: 0.74% and 0.79% of the chance moves to another token, on 104 German and 142 English tokens.
+- [x] 1.2 The spectrogram network's 10 steps with guidance. With the same tokens and noise the spectrogram differs from audio.cpp's by 6.3e-4 of its size.
+- [x] 1.3 Whole sentences, in the command line and through the server, English first. All 23 languages speak; the result of one sentence each is under 1.5.
+- [x] 1.4 Voice copying, each part against the maker's code on the same clip: both speaker vectors have cosine 1.000000 (rounded to six places), and 70 of 70 and 69 of 69 speech tokens are the same. With our own resampler in front, 0.999975 or better and 68 of 70: the maker uses soxr, which we do not have. audio.cpp is further from the maker here (0.971 for the voice encoder, 47 of 70 tokens).
+  - **Two faults of our own came out, and both are fixed:** the shared resampler had no filter when it lowered a rate, so that sound above the new limit came back as false tones (a 10 kHz tone at full strength, going from 24 to 16 kHz). Every recogniser and every copied voice that gets 24, 44.1 or 48 kHz went through it. And the CAM++ spectrogram had its floor at 1e-10 where the maker has 1.19e-7 (cosine 0.983 before), for CosyVoice 2 and 3 as well.
+  - [ ] CosyVoice can now drop ONNX Runtime for the same two parts.
+- [x] 1.5 The other languages, one sentence each (heard by Whisper medium, built-in voice, one to three seeds). Word for word in at least one clip: German, English, Spanish, French, Italian, Korean, Dutch, Norwegian, Portuguese, Russian, Turkish, Chinese. A word or two off: Polish, Swedish, Greek, Hindi. Several words run together: Swahili. Japanese is right by ear of the recogniser, which writes it in kanji, so it has no score.
+  Weak: Finnish, Danish, Hebrew, Arabic. audio.cpp with the same files and the same copied voice is no better in Finnish (21% of the letters wrong, ours 12%) and Danish (14%, ours 12%); it refuses Hebrew, and Arabic was not compared. Malay was nearly right in two clips and wrong in the third, and with a copied English voice wrong in 2 of 3. No further language work (owner, above).
+- [x] 1.6 The maker's guard against repeated or cut-off endings is **not** in our version, because the maker took it out with version 3 (`3f35dfc8`, 2026-05-01), lowered the repetition penalty from 2.0 to 1.2, and cuts off the last speech token's sound (40 ms of noise). We do the same. It was built and compared first: over 15 pairs (Whisper medium, UTMOS out of 5) the maker's present settings gave 13 clips word for word and 4.38, the old guard with penalty 2.0 gave 14 and 4.29.
+- [x] 1.7 Turbo differed from the maker's code in two places, found while reading for this port. Both are fixed: 19 of 19 clips word for word (18 before), UTMOS 4.25 (3.61 before), 0.85 to 1.0 s of work per second of speech (1.2 to 1.3 before). What was wrong:
   - its two steps use one pass each and no guidance (`basic_euler`); ours takes two passes a step and adds guidance 0.7, so that stage does twice the work;
   - the speech encoder uses relative positions (length 2T-1, shifted); ours gives it absolute ones. CosyVoice 2 had the same fault, corrected in `812220ed`.
+- [x] 1.8 Speed and memory: the text network in 8 bits and both guided rows in one pass (34 to 22 ms a token). 1.87 to 1.94 s of work per second of speech and 2.5 GB, audio.cpp 4.33 to 4.52 and 6.0 GB (three runs each in turn, same files, same copied clip of 2.8 s); with a clip of 11 s 2.8 to 3.0 and 5.6 to 5.7. Short sentences in the built-in voice take 3.3, because its ten seconds go through every pass. The spectrogram takes about two thirds of the time; its feed-forward and attention matrices read as one packed piece might save another 10 to 15%, not tried.
+- [x] 1.9 CosyVoice 2, which shares the parts that were changed: words level, UTMOS 4.50 (4.53 before), likeness to the clip level (three pairs).
 
 Risks: two rows a token make it slower than Turbo, perhaps twice in that half. Known beforehand, not a fault.
 
@@ -114,7 +121,7 @@ What it is: four networks in ONNX files: how long (3.7 MB), the text (36 MB), th
 | Character table, language tags, speed | no, small |
 
 - [ ] 3.1 The four networks, each against the original ONNX file run with ONNX Runtime in a test: an exact reference that we already have on board.
-- [ ] 3.2 Whole sentences in English, then the other languages, words checked.
+- [ ] 3.2 Whole sentences in English, words checked.
 - [ ] 3.3 Speed pass. Aim: faster than the sound plays by a wide margin, and ahead of audio.cpp. This is the model where speed is the reason to have it.
 - [ ] 3.4 Long text in pieces; 8 steps by default, `Steps` lets the caller choose.
 
@@ -160,7 +167,7 @@ What it is: 11 layers, 1024 wide. Nine use Gated DeltaNet and two ordinary atten
 - [ ] 5.2 Decoder from known codes.
 - [ ] 5.3 Speech with a ready speaker vector, English, words checked.
 - [ ] 5.4 Speaker vector from a clip, so that it copies voices.
-- [ ] 5.5 More languages, one by one.
+- 5.5 dropped: more languages (owner, above).
 
 Left out: copying a voice through its codes as well (its encoder is a further 4 GB) and the small editing add-ons. This replaces item 19 of the [llama.cpp port wave plan](2026-11-28-llama-cpp-port-wave-plan.md).
 

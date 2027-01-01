@@ -27,8 +27,7 @@ public static class CosyVoiceCfmDecoder
     {
         const int mel = CosyVoiceCfmDecoderWeights.OutChannels;
 
-        var x = new float[mel * t];
-        for (int i = 0; i < x.Length; i++) x[i] = SampleGaussian(rng);
+        float[] x = Noise(mel * t, rng);
 
         cond ??= new float[mel * t];
         if (cond.Length != mel * t) throw new ArgumentException($"cond must be [{mel}, {t}] channel-first.");
@@ -79,30 +78,25 @@ public static class CosyVoiceCfmDecoder
             conditional[i] = (1f + rate) * conditional[i] - rate * unconditional[i];
     }
 
-    private static float SampleGaussian(Random rng)
+    /// <summary>Normal noise, one value from each pair of draws. <see cref="GaussianRandom"/> takes two from each, which would change what every seed says.</summary>
+    internal static float[] Noise(int count, Random rng)
     {
-        double u1 = Math.Max(1e-12, rng.NextDouble());
-        double u2 = rng.NextDouble();
-        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+        var noise = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            double u1 = Math.Max(1e-12, rng.NextDouble());
+            double u2 = rng.NextDouble();
+            noise[i] = (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+        }
+        return noise;
     }
 
     /// <summary>SinusoidalPosEmb(320) -> Linear(320,1024)+SiLU+Linear(1024,1024) (decoder.py's `self.time_mlp`, standard single-timestep flow matching -- no meanflow mixer in this checkpoint).</summary>
     private static float[] TimeEmbed(CosyVoiceCfmDecoderWeights w, float t)
     {
         var raw = CfmUNetKernels.SinusoidalPosEmb(t, CosyVoiceCfmDecoderWeights.InChannels);
-        var h = Linear(raw, w.TimeMlpLinear1Weight, w.TimeMlpLinear1Bias, CosyVoiceCfmDecoderWeights.InChannels, CosyVoiceCfmDecoderWeights.Channels * 4);
+        var h = DenseKernels.Linear(raw, w.TimeMlpLinear1Weight, w.TimeMlpLinear1Bias, CosyVoiceCfmDecoderWeights.InChannels, CosyVoiceCfmDecoderWeights.Channels * 4);
         DenseKernels.SiluInPlace(h);
-        return Linear(h, w.TimeMlpLinear2Weight, w.TimeMlpLinear2Bias, CosyVoiceCfmDecoderWeights.Channels * 4, CosyVoiceCfmDecoderWeights.Channels * 4);
-    }
-
-    private static unsafe float[] Linear(float[] input, float[] weight, float[] bias, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        fixed (float* w = weight, x = input, y = output)
-        {
-            Cpu.SimdKernels.MatVecF32(y, w, x, outDim, inDim);
-        }
-        for (int o = 0; o < outDim; o++) output[o] += bias[o];
-        return output;
+        return DenseKernels.Linear(h, w.TimeMlpLinear2Weight, w.TimeMlpLinear2Bias, CosyVoiceCfmDecoderWeights.Channels * 4, CosyVoiceCfmDecoderWeights.Channels * 4);
     }
 }
