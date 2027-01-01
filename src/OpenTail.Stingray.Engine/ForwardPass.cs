@@ -415,8 +415,8 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     private readonly bool _perTokenTrunkOnly;
 
     /// <summary>
-    /// Reads the prompt of a gated or embedding-normed model (Muse-Glimmer, LFM3, Spark-X) in batches like every other model's.
-    /// <c>STINGRAY_GATED_BATCHED_PREFILL=0</c>: one token at a time. MLA, per-layer head counts (Laguna), TurboQuant and AFMoE (experts with post norms,
+    /// Reads the prompt of a gated or embedding-normed model (Muse-Glimmer, LFM3, Spark-X, Ling 3.0) in batches like every other model's.
+    /// <c>STINGRAY_GATED_BATCHED_PREFILL=0</c>: one token at a time. Per-layer head counts (Laguna), TurboQuant and AFMoE (experts with post norms,
     /// see <see cref="MoeBatchedPrefillSupported"/>) always go one by one.
     /// </summary>
     internal bool GatedBatchedPrefill { get; set; } = Environment.GetEnvironmentVariable("STINGRAY_GATED_BATCHED_PREFILL") != "0";
@@ -1586,7 +1586,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
         // the sequential path reuses RunTrunk's fix instead of teaching PrefillCore a third norm
         // mode for a single architecture.
         bool unweightedNormUnsupported = _usesUnweightedNorm;
-        bool gatedPerToken = _perTokenTrunkOnly && !(GatedBatchedPrefill && !_isMla && _layerNumHeads is null && _tqKvCache is null);
+        bool gatedPerToken = _perTokenTrunkOnly && !(GatedBatchedPrefill && _layerNumHeads is null && _tqKvCache is null);
         if (moeUnsupported || unweightedNormUnsupported || gatedPerToken)
         {
             ReadOnlySpan<float> logits = default;

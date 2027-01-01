@@ -443,6 +443,9 @@ public sealed record ModelHyperparams
     /// <c>attention.head_count_kv</c> entry is 0). Null for non-Mamba-2 models.</summary>
     public IReadOnlyList<bool>? IsMamba2Layer { get; init; }
 
+    /// <summary>True when some layers carry what they have read in a running state of their own (Mamba, short convolution, Kimi Delta Attention), which a pass holds once.</summary>
+    public bool HasRecurrentLayers => Mamba2ParallelWithAttention || (IsMamba2Layer ?? IsMamba1Layer ?? IsShortConvLayer ?? IsKdaLayer) is not null;
+
     /// <summary>
     /// Kimi Delta Attention layers (bailingmoe3): true where the GGUF's <c>attention.head_count_kv</c> is 0 and the model
     /// declares <c>{arch}.kda.head_dim</c>. Null for every other model. These layers replace attention with the KDA mixer.

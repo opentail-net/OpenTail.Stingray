@@ -296,7 +296,14 @@ public sealed unsafe partial class ForwardPass
             // Kimi Delta Attention layer (bailingmoe3): the KDA mixer replaces attention (its KV row stays zero).
             if (IsKdaLayer(layer))
             {
-                KdaStep(layer, _normBuf, _hidden);
+                long mixStart = profDecode ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                KdaMix(layer, _normBuf, _hidden, 1);
+                if (profDecode)
+                {
+                    long d = System.Diagnostics.Stopwatch.GetTimestamp() - mixStart;
+                    DecodeProfileTimers.Add(DecodeProfileTimers.Category.Mixer, d);
+                    namedTicks += d;
+                }
                 AppendZeroKv(layer);
                 goto AfterAttentionBlock;
             }

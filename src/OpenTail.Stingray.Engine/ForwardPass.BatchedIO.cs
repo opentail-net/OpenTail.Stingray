@@ -756,6 +756,7 @@ public sealed unsafe partial class ForwardPass
             NativeMemory.Free(_pleY);
         }
 
+        FreeKda();
         _kvCache.Dispose();
     }
 }

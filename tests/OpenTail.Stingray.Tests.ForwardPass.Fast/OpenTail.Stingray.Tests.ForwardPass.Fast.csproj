@@ -17,6 +17,7 @@
          OpenTail.Stingray.Tests.ForwardPass (which loads real GGUF models and must stay
          serial), this project keeps xUnit's default parallel test execution. -->
     <Using Include="Xunit" />
+    <Compile Include="..\OpenTail.Stingray.Tests.Core\SyntheticGguf.cs" Link="SyntheticGguf.cs" />
   </ItemGroup>
 
   <ItemGroup>

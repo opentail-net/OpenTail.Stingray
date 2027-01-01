@@ -59,7 +59,7 @@ internal static unsafe class MoeBatchedExperts
         byte* gateBase, DType gateDt, int bprGate,
         byte* upBase, DType upDt, int bprUp,
         byte* downBase, DType downDt, int bprDown,
-        float* inputScale, float* partialOut, int gateUpExpertRows = 0, bool gelu = false, bool nonGated = false)
+        float* inputScale, float* partialOut, int gateUpExpertRows = 0, bool gelu = false, bool nonGated = false, bool relu = false)
     {
         // nonGated (Nemotron-3.5, ReLU²): there is no gate tensor. Each expert is up -> ReLU² -> down, and the input
         // scale (sigmoid gating) applies to the up rows only, as in the per-token MoeFfn non-gated branch.
@@ -129,6 +129,7 @@ internal static unsafe class MoeBatchedExperts
                 else
                 {
                     if (gelu) SimdKernels.GeluTanhMul(gate, up, gate, cnt * expertDim);
+                    else if (relu) SimdKernels.ReluMul(gate, up, cnt * expertDim);
                     else SimdKernels.SiLuMul(gate, up, cnt * expertDim);
                     act = gate;
                 }

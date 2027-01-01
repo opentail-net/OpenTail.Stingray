@@ -12,6 +12,8 @@ public sealed class KdaRecurrenceTests
     [InlineData(1, 1, 4, 1)]
     [InlineData(5, 3, 8, 2)]
     [InlineData(7, 2, 16, 3)]
+    [InlineData(6, 2, 40, 4)]    // 32 values at a time, and the eight left over
+    [InlineData(5, 3, 128, 5)]   // Ling-3.0-tiny's head width
     public void MatchesNaiveReference(int tokens, int heads, int d, int seed)
     {
         var rnd = new Random(seed);

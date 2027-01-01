@@ -41,7 +41,7 @@ public sealed unsafe partial class ForwardPass
     // Models with per-layer feed-forward widths (OpenELM) run the per-token trunk, which sets _intermDim per layer; the batched trunk
     // uses one width for every layer, so it is off for them.
     private bool RecurrentBatchedPrefillApplies => _layerIntermDim is null && (!HasRecurrentState ||
-        (!_kda && RecurrentBatchedPrefillEnabled
+        (RecurrentBatchedPrefillEnabled
             && (!(_hp.IsMoE && _hp.IsShortConvLayer is not null) || Lfm2MoeBatchedPrefillEnabled)
             && _tqKvCache is null));
 

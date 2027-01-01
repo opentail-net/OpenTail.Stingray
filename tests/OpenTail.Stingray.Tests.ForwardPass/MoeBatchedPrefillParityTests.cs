@@ -59,10 +59,13 @@ public sealed class MoeBatchedPrefillParityTests : HeavyTestBase
     /// any difference at all means the bucketing, the gather, the scatter or the reduce ORDER
     /// changed the arithmetic, and the whole point of this path is that it must not.
     /// </summary>
-    [Fact]
-    public void BatchedMoePrefill_MatchesSequential_F32()
+    [Theory]
+    [InlineData("OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf")]
+    [InlineData("SmallThinker-4B-A0.6B-Instruct.Q8_0.gguf")] // its router reads the rows at the start of the layer, and its experts are gated by ReLU
+    [InlineData("Ling-3.0-tiny-Q8_0.gguf")] // Kimi Delta Attention layers, gated latent attention, experts chosen by group
+    public void BatchedMoePrefill_MatchesSequential_F32(string file)
     {
-        var path = FindMoePath();
+        var path = OpenTail.Stingray.Engine.Verification.ModelLocator.FindDeep(file);
         Assert.SkipUnless(path is not null, "model fixture not present in this environment");
 
         bool prevQ8 = SimdKernels.Q8PrefillEnabled;

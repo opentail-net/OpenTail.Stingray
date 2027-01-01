@@ -21,6 +21,28 @@ internal static class SyntheticGguf
         return ms.ToArray();
     }
 
+    /// <summary>A model file with real F32 values: each tensor's data follows the last one's, aligned to 32 bytes.</summary>
+    internal static byte[] BuildF32(IEnumerable<(string Key, uint Type, ValueWriter Value)> kvs, IReadOnlyList<(string Name, long[] Dims, float[] Data)> tensors)
+    {
+        var infos = new List<T>();
+        ulong at = 0;
+        foreach (var (name, dims, data) in tensors)
+        {
+            if (dims.Aggregate(1L, (x, y) => x * y) != data.Length) throw new ArgumentException($"{name}: {data.Length} values for [{string.Join(", ", dims)}]");
+            infos.Add(new T(name, dims, 0, at));
+            at += ((ulong)data.Length * sizeof(float) + 31) / 32 * 32;
+        }
+        var file = Build(3, kvs, infos, checked((int)at));
+        int start = file.Length - (int)at;
+        for (int i = 0; i < tensors.Count; i++)
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(tensors[i].Data.AsSpan()).CopyTo(file.AsSpan(start + (int)infos[i].Offset));
+        return file;
+    }
+
+    internal static (string, uint, ValueWriter) KvF32(string k, float v) => (k, 6, w => w.Write(v));
+    internal static (string, uint, ValueWriter) KvBool(string k, bool v) => (k, 7, w => w.Write(v));
+    internal static (string, uint, ValueWriter) KvU32Array(string k, params uint[] items) =>
+        (k, 9, w => { w.Write(4u); w.Write((ulong)items.Length); foreach (var i in items) w.Write(i); });
     internal static (string, uint, ValueWriter) KvStr(string k, string v) => (k, 8, w => Str(w, v));
     internal static (string, uint, ValueWriter) KvU32(string k, uint v) => (k, 4, w => w.Write(v));
     internal static (string, uint, ValueWriter) KvStrArray(string k, params string[] items) =>

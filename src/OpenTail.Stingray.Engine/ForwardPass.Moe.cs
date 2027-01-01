@@ -168,10 +168,9 @@ public sealed unsafe partial class ForwardPass
         MoePhaseTiming.Add(MoePhaseTiming.SharedExpert, pt2 - pt1);
         // Step 3: Selected expert(s) — 2-sweep folded execution when enabled and every expert dtype
         // has a float-input row dot (DispatchDot); otherwise the per-expert sequential loop.
-        // The folded path is gated-SiLU only: non-gated (Nemotron-3.5 ReLU²) and latent experts use the sequential loop below.
+        // The folded path takes gated experts only: non-gated (Nemotron-3.5 ReLU²) and latent experts use the sequential loop below.
         bool gatedExperts = _wGateExps![layer].DataPtr is not null;
-        // The folded path is gated-SiLU only, so gated-ReLU experts (SmallThinker) take the sequential loop below.
-        if (MoeFoldedDecodeEnabled && gatedExperts && _latentDim == 0 && !_hp.ExpertGatedRelu
+        if (MoeFoldedDecodeEnabled && gatedExperts && _latentDim == 0
             && IsFoldedDotDType(_wGateExps[layer].DType) && IsFoldedDotDType(_wUpExps![layer].DType)
             && IsFoldedDotDType(_wDownExps![layer].DType))
         {
@@ -417,8 +416,9 @@ public sealed unsafe partial class ForwardPass
             }
         }
 
-        // Fused SiLuMul over all (numActive × expertDim) floats in one pass.
-        SimdKernels.SiLuMul(gateAll, upAll, numActiveL * expertDimL);
+        // The activation over all (numActive × expertDim) floats in one pass.
+        if (_hp.ExpertGatedRelu) SimdKernels.ReluMul(gateAll, upAll, numActiveL * expertDimL);
+        else SimdKernels.SiLuMul(gateAll, upAll, numActiveL * expertDimL);
         long ft4 = MoePhaseTiming.Now();
         MoePhaseTiming.Add(MoePhaseTiming.SiLuMul, ft4 - ft3);
 
@@ -640,10 +640,7 @@ public sealed unsafe partial class ForwardPass
     private bool MoeBatchedPrefillSupported =>
         MoeBatchedPrefillEnabled
         && _hp.IsMoE
-        // KDA layers keep destructive recurrent state: prefill runs token by token (see ForwardPass.Kda.cs).
-        && !_kda && !_m1
-        // Gated-ReLU experts and a pre-norm router are only in the decode path; those models prefill one token at a time (correct, slower).
-        && !_hp.ExpertGatedRelu && !_hp.MoeRouterFromLayerInput && !_hp.GroupLimitedMoeRouting
+        && !_m1
         && _wGateInp is not null
         && (_hp.ParallelDenseMoe ? _wGateUpExps is not null && _wDownExps is not null
             : _wGateExps is not null && _wUpExps is not null && _wDownExps is not null)
@@ -741,6 +738,9 @@ public sealed unsafe partial class ForwardPass
     /// the unweighted down partials per token in top-k slot order. Step 2 is the part with no
     /// analogue in the dense path; step 4's ordering is load-bearing, see its comment.</para>
     ///
+    /// <para><paramref name="layerInput"/>: the <paramref name="n"/> rows at the start of the layer, read by the router of models with
+    /// <c>MoeRouterFromLayerInput</c> (SmallThinker). It may be <paramref name="batchOut"/> itself, which is written only after the routing.</para>
+    ///
     /// <para>The router stays on the exact per-token F32 <see cref="FusedMatVec"/> the sequential
     /// path uses. Batching it would be nearly free in cost terms, but top-k selection is discrete:
     /// int8 activation quantisation could flip a marginal expert choice, and then the batched and
@@ -753,8 +753,10 @@ public sealed unsafe partial class ForwardPass
     /// 4 H Small demonstrated that Q8 changes the MoE output and corpus NLL, so its parity impact
     /// is tracked separately in bugstofix item 13 part 2.</para>
     /// </summary>
-    private void MoeFfnBatched(int layer, float* batchNorm, float* batchOut, int n)
+    private void MoeFfnBatched(int layer, float* batchNorm, float* batchOut, int n, float* layerInput = null)
     {
+        if (_hp.MoeRouterFromLayerInput && layerInput == null)
+            throw new InvalidOperationException("This model's router reads the rows at the start of the layer, and the caller did not pass them.");
         if (_hp.ParallelDenseMoe)
             throw new InvalidOperationException("Gemma 4 parallel dense+MoE layers go through Gemma4MoeBatched, which also needs the raw residual rows.");
         int numExperts = _hp.NumExperts;
@@ -765,12 +767,12 @@ public sealed unsafe partial class ForwardPass
 
         // ── 1. Route every token (per-token F32, identical to the sequential path) ──────────
         // Tokens in parallel: each writes only its own router row and sel/wts slice.
-        float* routerRows = _moeBatchRouter, normRows = batchNorm, wtsAll = _moeBatchWts;
+        float* routerRows = _moeBatchRouter, routerIn = _hp.MoeRouterFromLayerInput ? layerInput : batchNorm, wtsAll = _moeBatchWts;
         int* selAll = _moeBatchSel;
         SimdKernels.ParallelForCapped(0, n, t =>
         {
             float* logits = routerRows + (long)t * numExperts;
-            FusedMatVec(logits, _wGateInp![layer], normRows + (long)t * _embDim, numExperts, _embDim);
+            FusedMatVec(logits, _wGateInp![layer], routerIn + (long)t * _embDim, numExperts, _embDim);
             RouteExperts(layer, logits, numExperts, new Span<int>(selAll + (long)t * na, na),
                 new Span<float>(wtsAll + (long)t * na, na));
         });
@@ -809,7 +811,7 @@ public sealed unsafe partial class ForwardPass
             MoeBatchedExperts.Run(numExperts, expStart, pairP, na, batchNorm, _embDim, expertDim,
                 gateExps.DataPtr, gateExps.DType, bprGate, upExps.DataPtr, upExps.DType, bprUp,
                 downExps.DataPtr, downExps.DType, bprDown,
-                inputScale: _hp.UseSigmoidGating ? _moeBatchWts : null, _moeBatchDown, nonGated: gateExps.DataPtr is null);
+                inputScale: _hp.UseSigmoidGating ? _moeBatchWts : null, _moeBatchDown, nonGated: gateExps.DataPtr is null, relu: _hp.ExpertGatedRelu);
 
         // ── 4. Reduce per token, in TOP-K SLOT ORDER ──────────────────────────────────────
         // Not expert order, which is what the CSR loop above naturally produces. FP32 addition

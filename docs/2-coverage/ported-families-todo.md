@@ -172,11 +172,8 @@ Gaps found against these rules (re-checked 2026-11-24). These are work, so they 
 
 ### 7. SmallThinker (`smallthinker`)
 
-- Status: NotAdmitted (rule 14). Ported from llama.cpp `src/models/smallthinker.cpp` (36d818e16): gated-ReLU experts, a router that reads the layer input, NEOX RoPE.
-- Checkpoint: `Tiiny/SmallThinker-4BA0.6B-Instruct-GGUF` @ `b6ca58deaddf`, Q8_0 (local at `E:\_models\smallthinker-4b`, SHA-256 verified).
-- Evidence (2026-11-28): short golden (5-token prompt, 16 tokens) Exact 16 of 16. Long golden (158-token prompt, 32 tokens) 31 of 32, NearTie: one routing near-tie at generated position 1 (top-k margin 4e-4).
-- Missing for admission: the owner's near-tie decision, or an Exact long case. Then timed runs and a STATUS row.
-- Plan: [2026-11-28-llama-cpp-port-wave-plan](2026-11-28-llama-cpp-port-wave-plan.md), item 18.
+- Done: admitted 2027-01-01 for text on the processor. Evidence in [STATUS](../STATUS.md).
+- Open, not needed for admission: the graphics paths lack its experts (gated by ReLU) and its router on the layer input.
 
 ### 8. MiniCPM3 (`minicpm3`)
 
@@ -194,13 +191,10 @@ Gaps found against these rules (re-checked 2026-11-24). These are work, so they 
 - Missing for admission: the owner's near-tie decision; a long case is not yet run.
 - Plan: wave plan item 7.
 
-### 10. bailingmoe3 (`bailingmoe3`, Ling-3.0-tiny)
+### 10. Ling 3.0 (`bailingmoe3`)
 
-- Status: NotAdmitted (rule 14). Ported from `bailingmoe3.cpp` (36d818e16): KDA recurrent layers (per-channel decay gate, `KdaKernels`), MLA attention layers with a per-head output gate, NORM RoPE, grouped sigmoid MoE, a leading dense block.
-- Checkpoint: `inclusionAI/Ling-3.0-tiny-GGUF` @ `01b850e29ed5` (MIT), Q8_0 (local at `E:\_models\ling3-tiny-q8`, SHA-256 verified).
-- Evidence (2026-11-28): long golden (158-token passage, 32 tokens) **Exact 32 of 32**. Short golden 15 of 16 NearTie (a group-boundary near-tie in layer 3, margin 8.2e-4 on the biased group sums). Engine-level mutants (scalar KDA decay, flipped gate sign) diverge the long case.
-- Missing for admission: the owner's near-tie decision for the short case; a Q8-faithful absorbed MLA path is the candidate to test if the owner wants the short case Exact.
-- Plan: [2026-11-28-bailingmoe3-kda-port-plan](2026-11-28-bailingmoe3-kda-port-plan.md).
+- Done: admitted 2027-01-01 for text on the processor (Ling-3.0-tiny, Q8_0). Evidence in [STATUS](../STATUS.md).
+- Open, not needed for admission: the graphics paths lack Kimi Delta Attention; a batch of several requests needs one running state for each.
 
 ## Open items moved from 058-deepseek-full-lineage-implementation-plan.md (2026-10-30)
 

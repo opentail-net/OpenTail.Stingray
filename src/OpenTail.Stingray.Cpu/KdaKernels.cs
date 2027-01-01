@@ -1,4 +1,6 @@
-using System;
+using System.Numerics.Tensors;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace OpenTail.Stingray.Cpu;
 
@@ -60,13 +62,12 @@ public static class KdaKernels
         for (int t = 0; t < tokens; t++)
             for (int h = 0; h < heads; h++)
             {
-                float ah = a[h];
-                for (int c = 0; c < headDim; c++)
-                {
-                    int idx = t * width + h * headDim + c;
-                    float x = ah * (pre[idx] + dtBias[h * headDim + c]);
-                    g[idx] = lowerBound / (1f + MathF.Exp(-x));
-                }
+                int at = t * width + h * headDim;
+                Span<float> gate = g.Slice(at, headDim);
+                TensorPrimitives.Add(pre.Slice(at, headDim), dtBias.Slice(h * headDim, headDim), gate);
+                TensorPrimitives.Multiply(gate, a[h], gate);
+                TensorPrimitives.Sigmoid(gate, gate);
+                TensorPrimitives.Multiply(gate, lowerBound, gate);
             }
     }
 
@@ -88,20 +89,15 @@ public static class KdaKernels
         if (output.Length < (long)tokens * width || gatePre.Length < (long)tokens * width)
             throw new ArgumentException("output and gatePre must hold tokens * heads * headDim values.");
         if (normWeight.Length < headDim) throw new ArgumentException("normWeight must hold headDim values.", nameof(normWeight));
-        for (int t = 0; t < tokens; t++)
-            for (int h = 0; h < heads; h++)
-            {
-                int baseIdx = t * width + h * headDim;
-                double ss = 0;
-                for (int c = 0; c < headDim; c++) ss += (double)output[baseIdx + c] * output[baseIdx + c];
-                float inv = (float)(1.0 / Math.Sqrt(ss / headDim + eps));
-                for (int c = 0; c < headDim; c++)
-                {
-                    float normed = output[baseIdx + c] * inv * normWeight[c];
-                    float gate = 1f / (1f + MathF.Exp(-gatePre[baseIdx + c]));
-                    output[baseIdx + c] = normed * gate;
-                }
-            }
+        Span<float> gate = stackalloc float[headDim];
+        for (int at = 0; at < tokens * width; at += headDim)
+        {
+            Span<float> row = output.Slice(at, headDim);
+            TensorPrimitives.Multiply(row, 1f / MathF.Sqrt(TensorPrimitives.SumOfSquares(row) / headDim + eps), row);
+            TensorPrimitives.Multiply(row, normWeight[..headDim], row);
+            TensorPrimitives.Sigmoid(gatePre.Slice(at, headDim), gate);
+            TensorPrimitives.Multiply(row, gate, row);
+        }
     }
 
     /// <summary>
@@ -128,8 +124,7 @@ public static class KdaKernels
 
         int d = headDim;
         float scale = 1f / MathF.Sqrt(d);
-        var expG = new float[d];
-        var delta = new float[d];
+        Span<float> decay = stackalloc float[d];
 
         for (int h = 0; h < heads; h++)
         {
@@ -137,46 +132,65 @@ public static class KdaKernels
             for (int t = 0; t < tokens; t++)
             {
                 int tb = t * heads + h;
-                ReadOnlySpan<float> qt = q.Slice(tb * d, d);
-                ReadOnlySpan<float> kt = k.Slice(tb * d, d);
-                ReadOnlySpan<float> vt = v.Slice(tb * d, d);
-                ReadOnlySpan<float> gt = g.Slice(tb * d, d);
-                float b = beta[tb];
-
-                // Per-channel decay: S[i][j] *= exp(g[i]) for every j, i.e. M[j][i] *= exp(g[i]).
-                for (int i = 0; i < d; i++) expG[i] = MathF.Exp(gt[i]);
+                ReadOnlySpan<float> qt = q.Slice(tb * d, d), kt = k.Slice(tb * d, d), vt = v.Slice(tb * d, d);
+                Span<float> ot = output.Slice(tb * d, d);
+                TensorPrimitives.Exp(g.Slice(tb * d, d), decay);
+                // Row j of M holds S[i][j] for every i, and delta[j] needs that row alone, so one visit to the row does all four steps:
+                //   S[i][j] *= exp(g[i]);  delta[j] = (v[j] - sum_i S[i][j] * k[i]) * beta;  S[i][j] += k[i] * delta[j];  out[j] = scale * sum_i S[i][j] * q[i]
                 for (int j = 0; j < d; j++)
                 {
-                    int row = j * d;
-                    for (int i = 0; i < d; i++) m[row + i] *= expG[i];
-                }
-
-                // delta[j] = (v[j] - sum_i S[i][j] * k[i]) * beta, read from the decayed state.
-                for (int j = 0; j < d; j++)
-                {
-                    int row = j * d;
-                    float sum = 0f;
-                    for (int i = 0; i < d; i++) sum += m[row + i] * kt[i];
-                    delta[j] = (vt[j] - sum) * b;
-                }
-
-                // Rank-one update: S[i][j] += k[i] * delta[j].
-                for (int j = 0; j < d; j++)
-                {
-                    int row = j * d;
-                    float dj = delta[j];
-                    for (int i = 0; i < d; i++) m[row + i] += kt[i] * dj;
-                }
-
-                // Output: out[j] = scale * sum_i S[i][j] * q[i].
-                for (int j = 0; j < d; j++)
-                {
-                    int row = j * d;
-                    float sum = 0f;
-                    for (int i = 0; i < d; i++) sum += m[row + i] * qt[i];
-                    output[tb * d + j] = sum * scale;
+                    Span<float> row = m.Slice(j * d, d);
+                    float delta = (vt[j] - ScaleAndDot(row, decay, kt)) * beta[tb];
+                    ot[j] = scale * AddAndDot(row, kt, delta, qt);
                 }
             }
         }
+    }
+
+    /// <summary><c>row *= by</c>, and the sum of the new row times <paramref name="with"/>.</summary>
+    private static float ScaleAndDot(Span<float> row, ReadOnlySpan<float> by, ReadOnlySpan<float> with)
+    {
+        ref float r = ref MemoryMarshal.GetReference(row), b = ref MemoryMarshal.GetReference(by), w = ref MemoryMarshal.GetReference(with);
+        Vector256<float> s0 = default, s1 = default, s2 = default, s3 = default;
+        int i = 0;
+        for (; i <= row.Length - 32; i += 32)
+        {
+            var r0 = Vector256.LoadUnsafe(ref r, (nuint)i) * Vector256.LoadUnsafe(ref b, (nuint)i);
+            var r1 = Vector256.LoadUnsafe(ref r, (nuint)i + 8) * Vector256.LoadUnsafe(ref b, (nuint)i + 8);
+            var r2 = Vector256.LoadUnsafe(ref r, (nuint)i + 16) * Vector256.LoadUnsafe(ref b, (nuint)i + 16);
+            var r3 = Vector256.LoadUnsafe(ref r, (nuint)i + 24) * Vector256.LoadUnsafe(ref b, (nuint)i + 24);
+            r0.StoreUnsafe(ref r, (nuint)i); r1.StoreUnsafe(ref r, (nuint)i + 8); r2.StoreUnsafe(ref r, (nuint)i + 16); r3.StoreUnsafe(ref r, (nuint)i + 24);
+            s0 = Vector256.FusedMultiplyAdd(r0, Vector256.LoadUnsafe(ref w, (nuint)i), s0);
+            s1 = Vector256.FusedMultiplyAdd(r1, Vector256.LoadUnsafe(ref w, (nuint)i + 8), s1);
+            s2 = Vector256.FusedMultiplyAdd(r2, Vector256.LoadUnsafe(ref w, (nuint)i + 16), s2);
+            s3 = Vector256.FusedMultiplyAdd(r3, Vector256.LoadUnsafe(ref w, (nuint)i + 24), s3);
+        }
+        float sum = Vector256.Sum(s0 + s1 + (s2 + s3));
+        for (; i < row.Length; i++) { row[i] *= by[i]; sum += row[i] * with[i]; }
+        return sum;
+    }
+
+    /// <summary><c>row += add * times</c>, and the sum of the new row times <paramref name="with"/>.</summary>
+    private static float AddAndDot(Span<float> row, ReadOnlySpan<float> add, float times, ReadOnlySpan<float> with)
+    {
+        ref float r = ref MemoryMarshal.GetReference(row), a = ref MemoryMarshal.GetReference(add), w = ref MemoryMarshal.GetReference(with);
+        var by = Vector256.Create(times);
+        Vector256<float> s0 = default, s1 = default, s2 = default, s3 = default;
+        int i = 0;
+        for (; i <= row.Length - 32; i += 32)
+        {
+            var r0 = Vector256.FusedMultiplyAdd(Vector256.LoadUnsafe(ref a, (nuint)i), by, Vector256.LoadUnsafe(ref r, (nuint)i));
+            var r1 = Vector256.FusedMultiplyAdd(Vector256.LoadUnsafe(ref a, (nuint)i + 8), by, Vector256.LoadUnsafe(ref r, (nuint)i + 8));
+            var r2 = Vector256.FusedMultiplyAdd(Vector256.LoadUnsafe(ref a, (nuint)i + 16), by, Vector256.LoadUnsafe(ref r, (nuint)i + 16));
+            var r3 = Vector256.FusedMultiplyAdd(Vector256.LoadUnsafe(ref a, (nuint)i + 24), by, Vector256.LoadUnsafe(ref r, (nuint)i + 24));
+            r0.StoreUnsafe(ref r, (nuint)i); r1.StoreUnsafe(ref r, (nuint)i + 8); r2.StoreUnsafe(ref r, (nuint)i + 16); r3.StoreUnsafe(ref r, (nuint)i + 24);
+            s0 = Vector256.FusedMultiplyAdd(r0, Vector256.LoadUnsafe(ref w, (nuint)i), s0);
+            s1 = Vector256.FusedMultiplyAdd(r1, Vector256.LoadUnsafe(ref w, (nuint)i + 8), s1);
+            s2 = Vector256.FusedMultiplyAdd(r2, Vector256.LoadUnsafe(ref w, (nuint)i + 16), s2);
+            s3 = Vector256.FusedMultiplyAdd(r3, Vector256.LoadUnsafe(ref w, (nuint)i + 24), s3);
+        }
+        float sum = Vector256.Sum(s0 + s1 + (s2 + s3));
+        for (; i < row.Length; i++) { row[i] += add[i] * times; sum += row[i] * with[i]; }
+        return sum;
     }
 }

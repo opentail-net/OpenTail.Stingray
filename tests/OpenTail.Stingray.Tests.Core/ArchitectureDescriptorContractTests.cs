@@ -137,6 +137,8 @@ public sealed class ArchitectureDescriptorContractTests
             "seed_oss", // admitted 2026-11-29, CPU text generation, Seed-OSS-36B IQ4_XS (see STATUS.md)
             "flint", // admitted 2026-12-26, CPU text generation, Flint Preview UD-Q4_K_XL (see STATUS.md)
             "inkling2_loop", // admitted 2026-12-26, CPU text generation, Inkling 2 Mini Q4_K_M (see STATUS.md)
+            "smallthinker", // admitted 2027-01-01, CPU text generation, SmallThinker 4B-A0.6B Q8_0 (see STATUS.md)
+            "bailingmoe3", // admitted 2027-01-01, CPU text generation, Ling-3.0-tiny Q8_0 (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)

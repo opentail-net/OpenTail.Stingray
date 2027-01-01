@@ -11977,7 +11977,11 @@ public static unsafe class SimdKernels
     /// </summary>
     public static void ReluMul(float* gate, float* up, int size)
     {
-        for (int i = 0; i < size; i++)
+        int i = 0;
+        if (Avx.IsSupported)
+            for (; i <= size - 8; i += 8)
+                Avx.Store(gate + i, Avx.Multiply(Avx.Max(Avx.LoadVector256(gate + i), Vector256<float>.Zero), Avx.LoadVector256(up + i)));
+        for (; i < size; i++)
         {
             float g = gate[i];
             gate[i] = (g > 0f ? g : 0f) * up[i];

@@ -69,8 +69,21 @@ public sealed class ModelHyperparamsTests
         Assert.Equal(4, hp.Mamba2.NumHeads);
     }
 
+    /// <summary>A pass holds the running state of these layers once, so two requests in one batch would read each other's text (found 2027-01-01).</summary>
+    [Fact]
+    public void AModelWithARunningState_AnswersOneRequestAfterTheOther()
+    {
+        bool[] layers = [true, false];
+        var descriptor = ArchitectureRegistry.All.Single(d => d.Id == "lfm2");
+        Assert.True(descriptor.CanBatch(new ModelHyperparams(), turboQuant: false));
+        Assert.All<ModelHyperparams>(
+        [
+            new() { IsShortConvLayer = layers }, new() { IsMamba1Layer = layers }, new() { IsMamba2Layer = layers }, new() { IsKdaLayer = layers }, new() { Mamba2ParallelWithAttention = true },
+        ], hp => Assert.False(descriptor.CanBatch(hp, turboQuant: false)));
+    }
+
     /// <summary>
-    /// smallthinker (synthetic metadata; NOT real-weight evidence, the family is NotAdmitted). Routed experts are gated ReLU, the router reads
+    /// smallthinker (synthetic metadata). Routed experts are gated ReLU, the router reads
     /// the layer input before the attention norm (smallthinker.cpp: probs = ffn_gate_inp · inpL), and RoPE is NEOX (llama.cpp rope table, 36d818e16).
     /// </summary>
     [Fact]

@@ -176,7 +176,8 @@ public sealed class ArchitectureDescriptor
         if (!SupportsContinuousBatching) return false;
         if (CanBatchPredicate is not null) return CanBatchPredicate(hp, turboQuant);
         return !hp.IsMoE && !turboQuant && hp.LayerHeadDim is null
-            && !hp.AttentionOutputGate && !hp.InputEmbeddingRmsNorm;
+            && !hp.AttentionOutputGate && !hp.InputEmbeddingRmsNorm
+            && !hp.HasRecurrentLayers; // the pass holds one running state, and every request needs its own
     }
 
     public bool SupportsImageInput { get; init; }

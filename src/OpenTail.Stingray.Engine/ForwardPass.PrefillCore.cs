@@ -170,6 +170,9 @@ public sealed unsafe partial class ForwardPass
                         else
                             Copy(batchNorm + (long)n * _embDim, batchHidden + (long)n * _embDim, _embDim);
                     }
+                    // SmallThinker: the router reads this layer's input. It waits in the buffer that the experts write to only after the routing.
+                    if (_hp.MoeRouterFromLayerInput && IsMoeLayer(layer))
+                        new ReadOnlySpan<float>(batchHidden, N * _embDim).CopyTo(new Span<float>(batchMoeOut, N * _embDim));
                     if (profPrefill)
                     {
                         long d = System.Diagnostics.Stopwatch.GetTimestamp() - pStage;
@@ -211,6 +214,15 @@ public sealed unsafe partial class ForwardPass
                     {
                         pStage = profPrefill ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                         ShortConvPrefill(layer, batchNorm, batchAttnOut, N);
+                        Copy(batchNorm, batchAttnOut, N * _embDim);
+                        if (profPrefill) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pStage; PrefillProfileTimers.Add(PrefillProfileTimers.Category.Attention, d); pNamedTicks += d; }
+                        goto AfterMixer;
+                    }
+                    // Kimi Delta Attention layers (Ling 3.0): the same arrangement.
+                    if (IsKdaLayer(layer))
+                    {
+                        pStage = profPrefill ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                        KdaMix(layer, batchNorm, batchAttnOut, N);
                         Copy(batchNorm, batchAttnOut, N * _embDim);
                         if (profPrefill) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pStage; PrefillProfileTimers.Add(PrefillProfileTimers.Category.Attention, d); pNamedTicks += d; }
                         goto AfterMixer;
@@ -444,6 +456,9 @@ if (LayerDump.Enabled && layer == 0)
                     }
 
                     pStage = profPrefill ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                    if (batchAttnGate != null)
+                        for (int n = 0; n < N; n++)
+                            ApplyAttentionGate(batchAttnOut + (long)n * qDim, batchAttnGate + (long)n * attnGateDim, _numHeads, qDim);
                     // Batched output projection
                     if (_isMla)
                     {
@@ -481,9 +496,6 @@ if (LayerDump.Enabled && layer == 0)
     if (!kvShared) LayerDump.Write("Kcur_pos-0", batchK, N, kvDim, append: startPos > 0);
     LayerDump.Write("kqv_out-0", batchNorm, N, qDim, append: startPos > 0); LayerDump.Write("kqv_attnout-0", batchAttnOut, N, qDim, append: startPos > 0);
 }
-                        if (batchAttnGate != null)
-                            for (int n = 0; n < N; n++)
-                                ApplyAttentionGate(batchAttnOut + (long)n * qDim, batchAttnGate + (long)n * attnGateDim, _numHeads, qDim);
                         MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim);
                     }
 
@@ -598,7 +610,7 @@ if (LayerDump.Enabled && layer == 0)
                     bool parallelDenseMoe = layerIsMoe && _hp.ParallelDenseMoe;
                     if (layerIsMoe && !parallelDenseMoe)
                     {
-                        MoeFfnBatched(layer, batchNorm, batchMoeOut, N);
+                        MoeFfnBatched(layer, batchNorm, batchMoeOut, N, layerInput: batchMoeOut);
                     }
                     else
                     {

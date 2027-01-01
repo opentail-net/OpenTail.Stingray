@@ -10,6 +10,7 @@ public sealed class KdaGateOutputTests
     [Theory]
     [InlineData(1, 1, 4, 11)]
     [InlineData(4, 3, 8, 12)]
+    [InlineData(3, 2, 43, 13)]
     public void ComputeGate_MatchesClosedForm_AndStaysInDecayRange(int tokens, int heads, int d, int seed)
     {
         var rnd = new Random(seed);
@@ -39,6 +40,7 @@ public sealed class KdaGateOutputTests
     [Theory]
     [InlineData(1, 1, 4, 21)]
     [InlineData(3, 2, 8, 22)]
+    [InlineData(3, 2, 43, 23)]
     public void OutputGate_MatchesRmsNormTimesSigmoid(int tokens, int heads, int d, int seed)
     {
         var rnd = new Random(seed);

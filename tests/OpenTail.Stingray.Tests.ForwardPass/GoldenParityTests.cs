@@ -162,6 +162,20 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void Flint_F16Slice_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("flint.golden.json", requireExact: true);
 
     /// <summary>
+    /// Named entry for SmallThinker 4B-A0.6B (Q8_0, 4.5 GB) against llama-server 10306: experts gated by ReLU, and a router that reads the rows at the
+    /// start of the layer. Teacher-forced, a short and a long prompt.
+    /// </summary>
+    [Fact]
+    public void SmallThinker_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("smallthinker.golden.json");
+
+    /// <summary>
+    /// Named entry for Ling-3.0-tiny (bailingmoe3, Q8_0, 8.4 GB) against llama-server at 3a4d304: Kimi Delta Attention layers, latent attention
+    /// with a gate for each head, and experts chosen by group. Teacher-forced, two short prompts and a longer one.
+    /// </summary>
+    [Fact]
+    public void Ling3_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bailingmoe3.golden.json");
+
+    /// <summary>
     /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
     /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
     /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.
