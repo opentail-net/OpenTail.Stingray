@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text;
 
 namespace OpenTail.Stingray.Audio.Whisper;
 
@@ -26,6 +29,36 @@ public sealed class WhisperGgmlModel
     public int FType { get; private set; }
 
     public string[] TokenById { get; private set; } = [];
+
+    /// <summary>
+    /// The bytes of each token. A letter outside Latin script is often split over two or three tokens, and such a token is no text by itself: in
+    /// <see cref="TokenById"/> it is a replacement character.
+    /// </summary>
+    public byte[][] TokenBytes { get; private set; } = [];
+
+    internal void SetTokens(byte[][] tokens)
+    {
+        TokenBytes = tokens;
+        TokenById = Array.ConvertAll(tokens, Encoding.UTF8.GetString);
+    }
+
+    /// <summary>
+    /// The split tokens of the vocabulary that every multilingual Whisper has: number, length, bytes. Our first GGUF files were written without them.
+    /// From OpenAI's ggml files (MIT), the same in all sizes.
+    /// </summary>
+    internal static void RestoreSplitTokens(byte[][] tokens)
+    {
+        using var packed = typeof(WhisperGgmlModel).Assembly.GetManifestResourceStream("OpenTail.Stingray.Audio.Whisper.whisper-split-tokens.gz")
+            ?? throw new InvalidOperationException("Whisper's table of split tokens is missing from the program.");
+        using var table = new BinaryReader(new GZipStream(packed, CompressionMode.Decompress));
+        Span<byte> number = stackalloc byte[2];
+        while (table.BaseStream.ReadAtLeast(number, 2, throwOnEndOfStream: false) == 2)
+        {
+            byte[] bytes = table.ReadBytes(table.ReadByte());
+            int id = BinaryPrimitives.ReadUInt16LittleEndian(number);
+            if (tokens[id].AsSpan().IndexOf("\uFFFD"u8) >= 0) tokens[id] = bytes;
+        }
+    }
 
     private readonly Dictionary<string, WhisperGgmlTensor> _tensors = new(StringComparer.Ordinal);
 
@@ -121,13 +154,13 @@ public sealed class WhisperGgmlModel
 
         // Vocab: n_vocab entries of (uint32 len, len bytes utf8).
         int vocabCount = br.ReadInt32();
-        var tokens = new string[vocabCount];
+        var tokens = new byte[vocabCount][];
         for (int i = 0; i < vocabCount; i++)
         {
             uint len = br.ReadUInt32();
-            tokens[i] = len == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(ReadExact(br, len, "vocabulary entry"));
+            tokens[i] = len == 0 ? [] : ReadExact(br, len, "vocabulary entry");
         }
-        model.TokenById = tokens;
+        model.SetTokens(tokens);
 
         // Tensor stream: (n_dims, name_len, ggml_type) then n_dims x int32 ne[], then name bytes, then raw data.
         while (fs.Position < fs.Length)
@@ -203,7 +236,11 @@ public sealed class WhisperGgmlModel
         model.FType = gguf.GetMetadata("whisper.hparam.ftype", 0);
 
         if (gguf.Metadata.TryGetValue("tokenizer.ggml.tokens", out var tokensRaw) && tokensRaw is object[] tokensArr)
-            model.TokenById = Array.ConvertAll(tokensArr, o => (string)o);
+        {
+            byte[][] tokens = Array.ConvertAll(tokensArr, o => Encoding.UTF8.GetBytes((string)o));
+            if (model.VocabSize >= 51865 && tokens.Length >= 50257) RestoreSplitTokens(tokens); // the smaller vocabulary is the English one
+            model.SetTokens(tokens);
+        }
 
         var tensors = gguf.Tensors.ToArray();
         var loaded = new WhisperGgmlTensor[tensors.Length];
@@ -276,14 +313,14 @@ public sealed class WhisperGgmlModel
         if (File.Exists(vocabPath))
         {
             using var vocabDoc = JsonDocument.Parse(File.ReadAllBytes(vocabPath));
-            var tokens = new string[model.VocabSize];
+            var tokens = new byte[model.VocabSize][];
             foreach (var prop in vocabDoc.RootElement.EnumerateObject())
             {
                 int id = prop.Value.GetInt32();
-                if ((uint)id < (uint)tokens.Length) tokens[id] = prop.Name;
+                if ((uint)id < (uint)tokens.Length) tokens[id] = GgufTokenizer.Gpt2CharsToBytes(prop.Name);
             }
-            for (int i = 0; i < tokens.Length; i++) tokens[i] ??= string.Empty;
-            model.TokenById = tokens;
+            for (int i = 0; i < tokens.Length; i++) tokens[i] ??= [];
+            model.SetTokens(tokens);
         }
 
         string safetensorsPath = Path.Combine(dir, "model.safetensors");

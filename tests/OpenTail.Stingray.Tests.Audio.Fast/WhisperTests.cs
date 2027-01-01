@@ -1,3 +1,4 @@
+using System.Text;
 
 namespace OpenTail.Stingray.Tests.Audio;
 
@@ -101,6 +102,43 @@ public sealed class WhisperTests
         Assert.Equal(WhisperTokenizer.StartOfTranscript, yuePrompt[0]);
         Assert.Equal(50358, yuePrompt[1]);
         Assert.Equal(50360, yuePrompt[2]);
+    }
+
+    /// <summary>Hindi, Hebrew, Korean and others split one letter over several tokens. Until 2027-01-01 each token was read by itself, and those letters came out as other signs.</summary>
+    [Fact]
+    public void WhisperTokenizer_PutsSplitLettersTogether()
+    {
+        const string text = "\u0939\u092e \u05e7 \ud55c";
+        byte[][] tokens = new byte[50257][];
+        Array.Fill(tokens, []);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        for (int i = 0; i < bytes.Length; i++) tokens[300 + i] = [bytes[i]];
+        var tokenizer = WhisperTokenizer.FromGgml(Model(tokens));
+        int begin = tokenizer.TimestampBegin;
+
+        var (all, segments) = tokenizer.DecodeWithTimestamps([begin, .. Enumerable.Range(300, bytes.Length), begin + 50, WhisperTokenizer.EndOfText], TimeSpan.Zero);
+        Assert.Equal(text, all);
+        Assert.Equal(text, Assert.Single(segments).Text);
+        Assert.Equal(text, tokenizer.DecodeWithTimestamps([.. Enumerable.Range(300, bytes.Length)], TimeSpan.Zero).FullText);
+    }
+
+    /// <summary>Our first GGUF files were written with a replacement character for every split token. The table gives the bytes back and leaves whole tokens alone.</summary>
+    [Fact]
+    public void WhisperGgmlModel_RestoresTheSplitTokensOfOldFiles()
+    {
+        byte[][] tokens = new byte[50257][];
+        for (int i = 0; i < tokens.Length; i++) tokens[i] = i % 2 == 0 ? "\uFFFD"u8.ToArray() : "a"u8.ToArray();
+        WhisperGgmlModel.RestoreSplitTokens(tokens);
+        Assert.Equal([0xA5], tokens[98]);
+        Assert.Equal("a"u8.ToArray(), tokens[97]);
+        Assert.Equal("a"u8.ToArray(), tokens[99]);
+    }
+
+    private static WhisperGgmlModel Model(byte[][] tokens)
+    {
+        var model = new WhisperGgmlModel();
+        model.SetTokens(tokens);
+        return model;
     }
 
     /// <summary>The timestamp rules of whisper.cpp: none when not wanted, the first at most 1 s, never back, and one of them when together they beat the best word.</summary>

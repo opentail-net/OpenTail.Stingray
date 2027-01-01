@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Globalization;
 
 namespace OpenTail.Stingray.Audio.Whisper;
@@ -55,6 +56,7 @@ public sealed class WhisperTokenizer
     private readonly Dictionary<string, int> _vocab = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _idToToken = [];
     private readonly Dictionary<string, int> _langTokenMap = new(StringComparer.OrdinalIgnoreCase);
+    private byte[][] _bytes = [];
 
     public WhisperTokenizer() : this(null, false)
     {
@@ -100,7 +102,7 @@ public sealed class WhisperTokenizer
         {
             dict[ggml.TokenById[i]] = i;
         }
-        return new WhisperTokenizer(dict, isV3: ggml.VocabSize == 51866);
+        return new WhisperTokenizer(dict, isV3: ggml.VocabSize == 51866) { _bytes = ggml.TokenBytes };
     }
 
     private void InitializeDefaultVocab()
@@ -299,7 +301,7 @@ public sealed class WhisperTokenizer
         var sbFull = new StringBuilder();
         var segments = new List<SpeechSegment>();
 
-        var currentText = new StringBuilder();
+        var currentText = new List<byte>(); // letters can be split over tokens, so the text is read from the bytes of a whole segment
         var currentTokens = new List<int>();
         float? segmentStartSec = null;
         int segmentId = 0;
@@ -325,7 +327,7 @@ public sealed class WhisperTokenizer
                     float endSec = sec;
                     if (endSec < startSec) endSec = startSec + 0.1f;
 
-                    string segStr = currentText.ToString().Trim();
+                    string segStr = Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(currentText)).Trim();
                     if (segStr.Length > 0)
                     {
                         segments.Add(new SpeechSegment
@@ -350,15 +352,14 @@ public sealed class WhisperTokenizer
             else
             {
                 currentTokens.Add(tokenId);
-                string piece = DecodeSingleToken(tokenId);
-                currentText.Append(piece);
+                currentText.AddRange(Bytes(tokenId));
             }
         }
 
         // Emit any trailing segment
-        if (currentText.Length > 0)
+        if (currentText.Count > 0)
         {
-            string segStr = currentText.ToString().Trim();
+            string segStr = Encoding.UTF8.GetString(CollectionsMarshal.AsSpan(currentText)).Trim();
             if (segStr.Length > 0)
             {
                 float startSec = segmentStartSec ?? 0.0f;
@@ -381,6 +382,8 @@ public sealed class WhisperTokenizer
 
         return (sbFull.ToString(), segments);
     }
+
+    private byte[] Bytes(int token) => (uint)token < (uint)Math.Min(_bytes.Length, EndOfText) ? _bytes[token] : Encoding.UTF8.GetBytes(DecodeSingleToken(token));
 
     private string DecodeSingleToken(int tokenId)
     {

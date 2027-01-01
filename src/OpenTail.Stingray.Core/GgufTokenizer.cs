@@ -1418,7 +1418,7 @@ public sealed partial class GgufTokenizer : ITokenizer
     /// Returns the raw byte sequence — caller is responsible for UTF-8 decoding,
     /// which may need to span multiple tokens to assemble multi-byte characters.
     /// </summary>
-    private static byte[] Gpt2CharsToBytes(string text)
+    public static byte[] Gpt2CharsToBytes(string text)
     {
         // Inverse of EncodeByteToGpt2 — must match exactly:
         //   0x21-0x7E       → identity
