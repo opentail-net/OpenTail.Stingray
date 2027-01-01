@@ -40,11 +40,16 @@ public static class ParakeetConformerEncoder
         return (x, logits, tEnc);
     }
 
-    /// <summary>An eighth of the frames (and of the bands: 80 to 10), projected to the encoder's width.</summary>
+    /// <summary>An eighth of the frames (and of the bands: 80 to 10), or a quarter in the older Conformer, projected to the encoder's width.</summary>
     private static (float[][] X, int TEnc) Subsample(ParakeetWeights w, float[] mel, int tMel)
     {
-        var rows = ConformerKernels.Subsample(mel, tMel, w.NMels, new(w.PreConv0Weight, w.PreConv0Bias, w.PreConv2Weight, w.PreConv2Bias, w.PreConv3Weight, w.PreConv3Bias,
-            w.PreConv5Weight, w.PreConv5Bias, w.PreConv6Weight, w.PreConv6Bias), HifiGanKernels.ReluInPlace, pad: 1, padEnd: 1, out int frames);
+        if (w.SubsampleFactor == 4)
+        {
+            float[] quarter = ConformerKernels.SubsampleByFour(mel, tMel, w.NMels, w.PreConv0Weight, w.PreConv0Bias, w.PreConv2Weight, w.PreConv2Bias, HifiGanKernels.ReluInPlace, out int steps);
+            return (Batched(quarter, steps, w.PreOut), steps);
+        }
+        var rows = ConformerKernels.Subsample(mel, tMel, w.NMels, new(w.PreConv0Weight, w.PreConv0Bias, w.PreConv2Weight, w.PreConv2Bias, w.PreConv3Weight!, w.PreConv3Bias!,
+            w.PreConv5Weight!, w.PreConv5Bias!, w.PreConv6Weight!, w.PreConv6Bias!), HifiGanKernels.ReluInPlace, pad: 1, padEnd: 1, out int frames);
         return (Batched(rows, frames, w.PreOut), frames);
     }
 

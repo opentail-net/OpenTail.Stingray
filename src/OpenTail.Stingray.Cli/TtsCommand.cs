@@ -36,7 +36,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten, neutts-mini.")]
+        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten, neutts-mini, kale.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
@@ -176,6 +176,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
     private static readonly ModelSearch Maya1Search = new("Maya1", "a Maya1 .gguf checkpoint", "models/maya1-q4_k_m.gguf",
         ["models/maya1-q4_k_m.gguf", "models/maya1/maya1-q4_k_m.gguf", "models/maya1-q8_0.gguf"]);
 
+    private static readonly ModelSearch KaleSearch = new("Kale TTS 1 Base", "kale-tts-1-base.pth with its voices folder beside it", "models/kale-tts-1-base/kale-tts-1-base.pth",
+        ["models/kale-tts-1-base/kale-tts-1-base.pth", "models/kale-tts-1-base.pth"]);
     private static readonly ModelSearch NeuTtsMiniSearch = new("NeuTTS Mini 1", "the packed NeuTTS Mini 1 .gguf checkpoint", "models/neutts-mini-1-q8_0.gguf",
         ["models/neutts-mini-1-q8_0.gguf", "models/neutts-mini-1/neutts-mini-1-q8_0.gguf"]);
     private static readonly ModelSearch KittenSearch = new("Kitten TTS Mini", "the packed Kitten TTS .gguf checkpoint", "models/kitten-tts-mini-0.8-orig.gguf",
@@ -283,6 +285,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch), s.TokenizerPath),
                 "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "kitten" => KittenPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(KittenSearch)),
+                "kale" => KokoroPipeline.LoadPyTorch(s.ModelPath ?? ModelPathResolver.Resolve(KaleSearch)),
                 "neutts-mini" => NeuTtsMiniPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(NeuTtsMiniSearch)),
                 "maya1" => Maya1Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(Maya1Search), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "mms" => MmsTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MmsTtsSearch)),

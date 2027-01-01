@@ -12,18 +12,19 @@ One recording of each of the 40 readers of LibriSpeech test-clean, joined: 483 s
 |---|---|---|---|---|---|---|---|---|
 | 1 | Parakeet TDT 0.6B v2 | 4 bits | 1.3% (16) | 2.0% (24) | 28.5 s | 60.0 s | **ours, 2.1 times** | CrispASR |
 | 2 | Cohere Transcribe 2 (2B) | 16 bits | 1.4% (17) | - | 111.4 s | - | - | audio.cpp |
-| 3 | Parakeet CTC 0.6B | 4 bits | 1.6% (20) | 2.0% (24) | 47.2 s | 101.9 s | **ours, 2.2 times** | CrispASR |
-| 4 | Phonon-2 | 8 bits | 1.6% (20) | 2.0% (24) | 37.2 s | 70.5 s | **ours, 1.9 times** | CrispASR |
+| 3 | Phonon-2 | 8 bits | 1.6% (20) | 2.0% (24) | 37.2 s | 70.5 s | **ours, 1.9 times** | CrispASR |
+| 4 | Parakeet CTC 0.6B | 4 bits | 1.6% (20) | 2.0% (24) | 47.2 s | 101.9 s | **ours, 2.2 times** | CrispASR |
 | 5 | Cohere Transcribe 2 Nano | 16 bits | 1.7% (21) | 1.7% (21) | 24.5 s | 31.4 s | **ours, 1.3 times** | audio.cpp |
 | 6 | Whisper large-v3 | 16 bits | 1.8% (22) | 118.8% (1456) | 311.1 s | 860.3 s | **ours, 2.8 times** | CrispASR |
 | 7 | SenseVoice Small | 8 bits | 3.4% (42) | - | 26.3 s | - | - | none here |
 | 8 | Whisper medium | 16 bits | 3.7% (45) | 2.4% (30) | 115.9 s | 311.2 s | **ours, 2.7 times** | CrispASR |
 | 9 | Whisper small | 16 bits | 3.8% (46) | 3.6% (44) | 48.0 s | 91.7 s | **ours, 1.9 times** | CrispASR |
-| 10 | Whisper base | 16 bits | 5.3% (65) | 5.1% (63) | 14.1 s | 26.1 s | **ours, 1.9 times** | CrispASR |
-| 11 | Parakeet TDT 0.6B v3 | 4 bits | 6.2% (76) | 7.6% (93) | 26.0 s | 75.1 s | **ours, 2.9 times** | CrispASR |
-| 12 | Citrinet 256 | 8 bits | 7.1% (87) | 7.1% (87) | 1.3 s | 5.2 s | **ours, 4.0 times** | audio.cpp |
-| 13 | Whisper tiny | 16 bits | 7.3% (89) | 10.2% (125) | 8.4 s | 13.6 s | **ours, 1.6 times** | CrispASR |
-| 14 | Paraformer zh small | 8 bits | 25.0% (307) | - | 8.0 s | - | - | none here |
+| 10 | Conformer-CTC Small | 32 bits | 3.8% (47) | 3.9% (48) | 10.0 s | 11.4 s | level | audio.cpp |
+| 11 | Whisper base | 16 bits | 5.3% (65) | 5.1% (63) | 14.1 s | 26.1 s | **ours, 1.9 times** | CrispASR |
+| 12 | Parakeet TDT 0.6B v3 | 4 bits | 6.2% (76) | 7.6% (93) | 26.0 s | 75.1 s | **ours, 2.9 times** | CrispASR |
+| 13 | Citrinet 256 | 8 bits | 7.1% (87) | 7.1% (87) | 1.3 s | 5.2 s | **ours, 4.0 times** | audio.cpp |
+| 14 | Whisper tiny | 16 bits | 7.3% (89) | 10.2% (125) | 8.4 s | 13.6 s | **ours, 1.6 times** | CrispASR |
+| 15 | Paraformer zh small | 8 bits | 25.0% (307) | - | 8.0 s | - | - | none here |
 
 ## A harder one: six people in a meeting
 
@@ -39,6 +40,7 @@ One recording of each of the 40 readers of LibriSpeech test-clean, joined: 483 s
 | Whisper large-v3 | 5.0% (100) | 23.4% (466) | 95 and 48 | 425.9 s | 1365.4 s | 6.0 GB | 4.0 GB |
 | Parakeet CTC 0.6B | 6.0% (120) | 10.0% (200) | 100 and 168 | 37.3 s | 170.7 s | 1.4 GB | 6.8 GB |
 | Whisper base | 6.2% (124) | 5.3% (105) | 85 and 87 | 19.4 s | 34.7 s | 0.8 GB | 0.4 GB |
+| Conformer-CTC Small | 8.2% (163) | 7.9% (158) | 92 and 90 | 8.5 s | 18.8 s | 0.9 GB | 0.3 GB |
 | Parakeet TDT 0.6B v2 | 8.7% (174) | 3.1% (61) | 153 and 49 | 37.3 s | 97.3 s | 1.5 GB | 1.8 GB |
 | Whisper medium | 9.7% (194) | 10.8% (216) | 185 and 211 | 152.5 s | 311.8 s | 3.3 GB | 1.9 GB |
 | Whisper tiny | 11.0% (219) | 16.6% (331) | 114 and 135 | 13.1 s | 18.8 s | 0.5 GB | 0.3 GB |
@@ -60,6 +62,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | Phonon-2 | 0.67 GB | English | - | the same | capitals and punctuation; takes up to 25 names and terms to expect (`--words`; Parakeet TDT does too) | each word | no | `phonon-2` |
 | Parakeet CTC 0.6B | 0.38 GB | English | - | the same | small letters only | each word | no | no |
 | Citrinet 256 | 0.04 GB | English | - | everything at once | small letters only | none | no | no |
+| Conformer-CTC Small | 0.05 GB | English | - | 30 s, cut at quiet places | small letters only | each word | no | no |
 | SenseVoice Small | 0.24 GB | Chinese, English, Japanese, Korean, Cantonese | named, or found and said | 30 s, cut at quiet places | small letters only | each piece | no | no |
 | Paraformer zh small | 0.08 GB | Chinese, some English | - | 30 s, cut at quiet places | no punctuation | each piece | no | no |
 | Voxtral Mini 4B Realtime | 8.9 GB | 13 | found by itself | everything at once | capitals and punctuation | none | no | no |
@@ -104,6 +107,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 |---|---|
 | 2027-01-01 | The board begins. New: Cohere Transcribe 2 Nano. The 2B was checked as well: 28 of the makers' 28 texts and 941 of 942 word times (one is off by 0.09 s), with the same code |
 | 2027-01-01 | New: Phonon-2, with a list of names and terms to expect. Measured for the first time: Whisper medium and large-v3, Parakeet TDT v2 and CTC, Cohere 2B, SenseVoice, Paraformer. Citrinet measured again after its speed-up |
+| 2027-01-01 | New: NVIDIA Conformer-CTC Small, read from NVIDIA's own file. As good as in audio.cpp (47 and 163 words off against 48 and 158); ours takes 0.9 GB of memory, audio.cpp 0.33 GB |
 
 ## How it is measured
 

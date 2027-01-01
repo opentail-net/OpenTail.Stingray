@@ -46,8 +46,15 @@ For every model: read its own config and tensor names first; match the reference
   - Copied voices, one made and two human: word for word, pitch 224, 222 and 105 Hz where the recordings have 202, 222 and 96 (audio.cpp 209, 229 and 99); 1.4 to 2.0 s against 2.2 to 3.9.
   - Not here: Chinese, Japanese and Korean, whose writing has to become sounds first.
 - [ ] 8. VoxCPM 1.
-- [ ] 9. Kale TTS 1 Base.
-- [ ] 10. NVIDIA Conformer-CTC Small.
+- [x] 9. **Kale TTS 1 Base** (2027-01-01): `-e kale`, `KokoroPipeline.LoadPyTorch`, on Kokoro's network without new network code. The makers' PyTorch file and voices are read as they are, so other models made from Kokoro and published that way run too.
+  - Every weight is in its place: 459 of 459, against our Kokoro file in 8 bits. The sound part is at least 0.99998 alike (cosine), the rest, which the makers trained further, at least 0.93.
+  - Ten voices, three texts: 29 of 30 clips word for word, 2 of 730 words off (amy said "until the others" for "and tell the others").
+  - 2.4 to 2.7 s of speech in 0.59 to 0.80 s, 7.7 to 8.7 s in 1.4 to 1.7 s. No C++ time: audio.cpp has only its two smaller relatives (tiny and nano), which have another sound part.
+  - Not here: British reading for amy and jack.
+- [x] 10. **NVIDIA Conformer-CTC Small** (2027-01-01): `stt -m conformer-ctc`, on the Parakeet engine, from NVIDIA's own `.nemo` file. New are the front end (two whole convolutions, a quarter of the frames) and the reader of such files.
+  - Eight pieces of the readers' recording, 28 s each, the same words as audio.cpp in all eight.
+  - Found on the way: our front end counted one more frame, at the very end of the sound, than NVIDIA's own code does. With it the small model made spelling mistakes ("tiian" for "titian"). The older Parakeet models keep that frame, as CrispASR does: without it v3 got 12 words better over both recordings, v2 20 and Phonon-2 16 worse, and CTC stayed the same.
+  - Forty readers: 47 of 1,226 words off, audio.cpp 48, in 10.0 s against 11.4 s. The meeting: 163 of 1,992 against 158, in 8.5 s against 18.8 s. One run each, in turn. Memory 0.9 GB against 0.33 GB: not looked into yet.
 
 ## Looked at and left out
 

@@ -18,6 +18,36 @@ public sealed class KokoroPipeline : ITextToSpeechPipeline
     }
 
     /// <summary>
+    /// A model made from Kokoro, as its makers publish it: a PyTorch file (<c>.pth</c>) with the voices in <c>voices/NAME.pt</c> beside it. Kale TTS 1 Base is one. Every voice can be named in a request.
+    /// </summary>
+    public static KokoroPipeline LoadPyTorch(string modelPath)
+    {
+        if (!File.Exists(modelPath)) throw new FileNotFoundException($"Kokoro model file not found: {modelPath}", modelPath);
+        string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(modelPath))!, "voices");
+        string[] files = Directory.Exists(folder) ? Directory.GetFiles(folder, "*.pt") : [];
+        if (files.Length == 0) throw new FileNotFoundException($"No voices beside the model: '{folder}' has no .pt file. They are published in the same place as the model.", folder);
+        var voices = new SortedDictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in files)
+        {
+            using var voice = TorchCheckpointReader.Open(file);
+            voices[Path.GetFileNameWithoutExtension(file)] = voice.ReadF32(voice.Names.Single());
+        }
+        return new KokoroPipeline(KokoroModel.LoadPyTorch(modelPath)) { _voices = voices };
+    }
+
+    private SortedDictionary<string, float[]>? _voices;
+
+    /// <summary>The voices of a model that was opened with all of them; empty for one opened with a single voice file.</summary>
+    public IReadOnlyCollection<string> Voices => _voices is null ? [] : _voices.Keys;
+
+    /// <summary>The voice of a request that names none: Kokoro's own default, or Kale's, or the first there is.</summary>
+    private float[] Voice(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name == "af_heart") return _voices!.GetValueOrDefault("af_heart") ?? _voices!.GetValueOrDefault("kenzie") ?? _voices!.First().Value;
+        return _voices!.GetValueOrDefault(name.Trim()) ?? throw new ArgumentException($"There is no voice '{name}'. The voices beside the model: {string.Join(", ", _voices!.Keys)}.");
+    }
+
+    /// <summary>
     /// Synthesizes input text to 24kHz audio waveform samples.
     /// </summary>
     public AudioGenerationResult Generate(AudioGenerationRequest request)
@@ -35,12 +65,16 @@ public sealed class KokoroPipeline : ITextToSpeechPipeline
         // placeholder presets -- those are seeded-random "calibrated initial style vectors", not
         // real speaker embeddings, and produce garbled/unintelligible speech if ever synthesized
         // against real model weights (the model itself was never trained against them).
-        float[] style = _model.HasRealVoiceStyle ? [] : KokoroVoices.GetVoiceStyle(request.Voice);
+        float[]? table = _voices is null ? null : Voice(request.Voice);
+        float[] style = table is not null || _model.HasRealVoiceStyle ? [] : KokoroVoices.GetVoiceStyle(request.Voice);
 
         // 3. Model Forward Pass
-        float[] samples = pieces.Count == 1
-            ? _model.Forward(Tokens(pieces[0]), style, request.Speed)
-            : [.. pieces.SelectMany(piece => _model.Forward(Tokens(piece), style, request.Speed))];
+        float[] Say(string piece)
+        {
+            int[] tokens = Tokens(piece);
+            return _model.Forward(tokens, table is null ? style : KokoroWeights.StyleVector(table, tokens.Length - 2), request.Speed);
+        }
+        float[] samples = pieces.Count == 1 ? Say(pieces[0]) : [.. pieces.SelectMany(Say)];
 
         var result = new AudioGenerationResult(samples, DefaultSampleRate);
 

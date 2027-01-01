@@ -26,11 +26,11 @@ public sealed class TorchCheckpointReader : IWeightLoader
     private readonly Dictionary<string, View> _views = new(StringComparer.Ordinal);
     private (string Key, byte[] Bytes)? _last; // the storage read last, for the tensors that share one
 
-    private TorchCheckpointReader(string path, string prefix)
+    private TorchCheckpointReader(string path, string prefix, Stream? content = null)
     {
         _path = path;
         _prefix = prefix;
-        _zip = ZipFile.OpenRead(path);
+        _zip = content is null ? ZipFile.OpenRead(path) : new ZipArchive(content, ZipArchiveMode.Read);
         try
         {
             var pkl = _zip.Entries.FirstOrDefault(e => e.FullName == "data.pkl" || e.FullName.EndsWith("/data.pkl", StringComparison.Ordinal))
@@ -63,6 +63,10 @@ public sealed class TorchCheckpointReader : IWeightLoader
     /// <summary>Opens a checkpoint to read its tensors one at a time (<see cref="Tensor"/>), for a large file of which the numbers should not all be in memory at once.</summary>
     /// <param name="prefix">Left out of every name, and names without it do not count: <c>model.</c> for a file that keeps its weights in a dict "model" beside other things.</param>
     public static TorchCheckpointReader Open(string path, string prefix = "") => new(path, prefix);
+
+    /// <summary>As <see cref="Open(string, string)"/> for a checkpoint inside another file, such as NVIDIA's <c>.nemo</c>. The stream must be seekable, and is closed with the reader.</summary>
+    /// <param name="name">What messages call it.</param>
+    public static TorchCheckpointReader Open(Stream content, string name) => new(name, "", content);
 
     /// <summary>Every tensor of a checkpoint.</summary>
     public static Dictionary<string, TorchTensor> Read(string path)

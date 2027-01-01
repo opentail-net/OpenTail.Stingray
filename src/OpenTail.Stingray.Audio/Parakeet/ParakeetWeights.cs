@@ -10,7 +10,13 @@ namespace OpenTail.Stingray.Audio.Parakeet;
 /// </summary>
 public sealed class ParakeetWeights : IDisposable
 {
-    public GgufModel Model { get; }
+    /// <summary>The GGUF file the weights are read from. Weights from NVIDIA's own <c>.nemo</c> file have none: that file is not kept open.</summary>
+    public GgufModel Model => _model ?? throw new InvalidOperationException("These weights came from a .nemo file, not from a GGUF.");
+
+    private readonly GgufModel? _model;
+
+    /// <summary>The pieces of text by their number, when they came from a <c>.nemo</c> file.</summary>
+    internal string[]? Pieces { get; }
 
     public int NumLayers { get; } = 24;
     public int HiddenDim { get; } = 1024;
@@ -36,17 +42,17 @@ public sealed class ParakeetWeights : IDisposable
 
     public const float LayerNormEps = 1e-5f;
 
-    // --- Subsampling front-end (dw_striding, 8x) ---
+    // --- Subsampling front-end: dw_striding, 8x; or for the older Conformer "striding", 4x, which has conv.0 and conv.2 only, both over all channels ---
     public float[] PreConv0Weight { get; }  // [3,3,1,256] full conv2d, in=1
     public float[] PreConv0Bias { get; }
     public float[] PreConv2Weight { get; }  // [3,3,1,256] depthwise
     public float[] PreConv2Bias { get; }
-    public float[] PreConv3Weight { get; }  // [1,1,256,256] pointwise
-    public float[] PreConv3Bias { get; }
-    public float[] PreConv5Weight { get; }  // [3,3,1,256] depthwise
-    public float[] PreConv5Bias { get; }
-    public float[] PreConv6Weight { get; }  // [1,1,256,256] pointwise
-    public float[] PreConv6Bias { get; }
+    public float[]? PreConv3Weight { get; }  // [1,1,256,256] pointwise
+    public float[]? PreConv3Bias { get; }
+    public float[]? PreConv5Weight { get; }  // [3,3,1,256] depthwise
+    public float[]? PreConv5Bias { get; }
+    public float[]? PreConv6Weight { get; }  // [1,1,256,256] pointwise
+    public float[]? PreConv6Bias { get; }
     public ParakeetLinear PreOut { get; }
 
     // --- Mel preprocessing (shipped in checkpoint, don't recompute) ---
@@ -70,7 +76,7 @@ public sealed class ParakeetWeights : IDisposable
         if (!File.Exists(ggufPath))
             throw new FileNotFoundException($"Parakeet GGUF model file not found: {ggufPath}");
 
-        Model = GgufModel.Open(ggufPath);
+        _model = GgufModel.Open(ggufPath);
 
         // Metadata prefix: "canary_ctc" (CTC checkpoints) or "parakeet" (CrispASR's TDT checkpoints).
         string p = Model.Metadata.ContainsKey("parakeet.d_model") ? "parakeet" : "canary_ctc";
@@ -91,20 +97,13 @@ public sealed class ParakeetWeights : IDisposable
         HopLength = GetInt($"{p}.hop_length", HopLength);
         SampleRate = GetInt($"{p}.sample_rate", SampleRate);
 
-        PreConv0Weight = GetTensor("encoder.pre.conv.0.weight");
-        PreConv0Bias = GetTensor("encoder.pre.conv.0.bias");
-        PreConv2Weight = GetTensor("encoder.pre.conv.2.weight");
-        PreConv2Bias = GetTensor("encoder.pre.conv.2.bias");
+        (PreConv0Weight, PreConv0Bias, PreConv2Weight, PreConv2Bias, PreOut, MelFilterbank, MelWindow) = FrontEnd();
         PreConv3Weight = GetTensor("encoder.pre.conv.3.weight");
         PreConv3Bias = GetTensor("encoder.pre.conv.3.bias");
         PreConv5Weight = GetTensor("encoder.pre.conv.5.weight");
         PreConv5Bias = GetTensor("encoder.pre.conv.5.bias");
         PreConv6Weight = GetTensor("encoder.pre.conv.6.weight");
         PreConv6Bias = GetTensor("encoder.pre.conv.6.bias");
-        PreOut = Pack("encoder.pre.out", HiddenDim, -1);
-
-        MelFilterbank = GetTensor("preprocessor.fb");
-        MelWindow = GetTensor("preprocessor.window");
 
         Ctc = Model.FindTensor("ctc.weight") is null ? null : Pack("ctc", VocabSize + 1, HiddenDim);
         if (Model.FindTensor("joint.out.weight") is not null)
@@ -112,10 +111,50 @@ public sealed class ParakeetWeights : IDisposable
         if (Ctc is null && Tdt is null)
             throw new InvalidDataException("Parakeet GGUF has neither a CTC head (ctc.weight) nor a TDT head (joint.out.weight).");
 
-        Layers = new ParakeetConformerLayer[NumLayers];
-        for (int i = 0; i < NumLayers; i++)
-            Layers[i] = new ParakeetConformerLayer(this, $"encoder.layers.{i}", ConvKernel);
+        Layers = ReadLayers();
     }
+
+    /// <summary>NVIDIA's own file: a Conformer with a CTC head and four or eight frames of sound to a step, such as <c>stt_en_conformer_ctc_small.nemo</c>.</summary>
+    internal ParakeetWeights(NemoCheckpoint file)
+    {
+        _nemo = file;
+        NumLayers = file.Number("encoder", "n_layers");
+        HiddenDim = file.Number("encoder", "d_model");
+        NumHeads = file.Number("encoder", "n_heads");
+        HeadDim = HiddenDim / NumHeads;
+        FfDim = HiddenDim * file.Number("encoder", "ff_expansion_factor");
+        ConvKernel = file.Number("encoder", "conv_kernel_size");
+        ScaleInput = file.Text("encoder", "xscaling") == "true";
+        SubsampleFactor = file.Number("encoder", "subsampling_factor");
+        SubsampleChannels = file.Number("encoder", "subsampling_conv_channels");
+        NMels = file.Number("preprocessor", "features");
+        NFft = file.Number("preprocessor", "n_fft");
+        SampleRate = file.Number("preprocessor", "sample_rate");
+        Pieces = file.Pieces;
+        VocabSize = BlankTokenId = Pieces.Length;
+        string subsampling = file.Text("encoder", "subsampling");
+        if ((subsampling, SubsampleFactor) is not (("striding", 4) or ("dw_striding", 8)))
+            throw new NotSupportedException($"{file.Path}: subsampling '{subsampling}' by {SubsampleFactor} is not supported (striding by 4 or dw_striding by 8).");
+
+        (PreConv0Weight, PreConv0Bias, PreConv2Weight, PreConv2Bias, PreOut, MelFilterbank, MelWindow) = FrontEnd();
+        if (SubsampleFactor == 8)
+        {
+            (PreConv3Weight, PreConv3Bias) = (GetTensor("encoder.pre.conv.3.weight"), GetTensor("encoder.pre.conv.3.bias"));
+            (PreConv5Weight, PreConv5Bias) = (GetTensor("encoder.pre.conv.5.weight"), GetTensor("encoder.pre.conv.5.bias"));
+            (PreConv6Weight, PreConv6Bias) = (GetTensor("encoder.pre.conv.6.weight"), GetTensor("encoder.pre.conv.6.bias"));
+        }
+        Ctc = Pack("ctc", VocabSize + 1, HiddenDim);
+        Layers = ReadLayers();
+        _nemo = null;
+    }
+
+    private readonly NemoCheckpoint? _nemo; // while the weights are being read
+
+    private (float[] Conv0, float[] Conv0Bias, float[] Conv2, float[] Conv2Bias, ParakeetLinear Out, float[] Filterbank, float[] Window) FrontEnd() =>
+        (GetTensor("encoder.pre.conv.0.weight"), GetTensor("encoder.pre.conv.0.bias"), GetTensor("encoder.pre.conv.2.weight"), GetTensor("encoder.pre.conv.2.bias"),
+            Pack("encoder.pre.out", HiddenDim, -1), GetTensor("preprocessor.fb"), GetTensor("preprocessor.window"));
+
+    private ParakeetConformerLayer[] ReadLayers() => [.. Enumerable.Range(0, NumLayers).Select(i => new ParakeetConformerLayer(this, $"encoder.layers.{i}", ConvKernel))];
 
     internal int GetInt(string key, int fallback) =>
         Model.Metadata.TryGetValue(key, out var v) ? Convert.ToInt32(v) : fallback;
@@ -129,9 +168,18 @@ public sealed class ParakeetWeights : IDisposable
     /// </summary>
     internal ParakeetLinear Pack(string stem, int outDim, int inDim)
     {
-        var info = Model.FindTensor(stem + ".weight") ?? throw new InvalidDataException($"Parakeet GGUF missing required tensor '{stem}.weight'.");
-        if (inDim < 0) inDim = (int)(info.ElementCount / outDim);
-        var linear = new ParakeetLinear(this, info, TryGetTensor(stem + ".bias"), outDim, inDim);
+        ParakeetLinear linear;
+        if (_nemo is not null)
+        {
+            float[] weight = GetTensor(stem + ".weight");
+            linear = new ParakeetLinear(weight, TryGetTensor(stem + ".bias"), outDim, weight.Length / outDim);
+        }
+        else
+        {
+            var info = Model.FindTensor(stem + ".weight") ?? throw new InvalidDataException($"Parakeet GGUF missing required tensor '{stem}.weight'.");
+            if (inDim < 0) inDim = (int)(info.ElementCount / outDim);
+            linear = new ParakeetLinear(this, info, TryGetTensor(stem + ".bias"), outDim, inDim);
+        }
         _linears.Add(linear);
         return linear;
     }
@@ -140,14 +188,29 @@ public sealed class ParakeetWeights : IDisposable
 
     public float[] GetTensor(string name)
     {
-        var info = Model.FindTensor(name) ?? throw new InvalidDataException($"Parakeet GGUF missing required tensor '{name}'.");
-        return DequantTensor(Model, info);
+        return TryGetTensor(name) ?? throw new InvalidDataException($"The Parakeet checkpoint has no tensor '{name}'.");
     }
 
     public float[]? TryGetTensor(string name)
     {
-        var info = Model.FindTensor(name);
-        return info is null ? null : DequantTensor(Model, info.Value);
+        if (_nemo is not null) return _nemo.Tensor(NameInNemo(name));
+        return Model.FindTensor(name) is { } info ? DequantTensor(Model, info) : null;
+    }
+
+    /// <summary>What NVIDIA calls a weight, from the name that the GGUF files give it.</summary>
+    internal static string NameInNemo(string name)
+    {
+        foreach (var (ours, theirs) in new[]
+        {
+            ("preprocessor.", "preprocessor.featurizer."), ("encoder.pre.", "encoder.pre_encode."), ("ctc.", "decoder.decoder_layers.0."),
+            (".norm_ff1.", ".norm_feed_forward1."), (".ff1.", ".feed_forward1."), (".norm_ff2.", ".norm_feed_forward2."), (".ff2.", ".feed_forward2."),
+            (".norm_attn.", ".norm_self_att."), (".attn.pos_bias_", ".self_attn.pos_bias_"), (".attn.", ".self_attn.linear_"),
+            (".conv.pw1.", ".conv.pointwise_conv1."), (".conv.pw2.", ".conv.pointwise_conv2."), (".conv.dw.", ".conv.depthwise_conv."), (".conv.bn.", ".conv.batch_norm."),
+        })
+        {
+            if (name.Contains(ours, StringComparison.Ordinal)) return name.Replace(ours, theirs, StringComparison.Ordinal);
+        }
+        return name;
     }
 
     private static float[] DequantTensor(GgufModel model, GgufTensorInfo info)
@@ -161,7 +224,7 @@ public sealed class ParakeetWeights : IDisposable
     public void Dispose()
     {
         foreach (var l in _linears) l.Dispose();
-        Model.Dispose();
+        _model?.Dispose();
     }
 }
 
@@ -315,6 +378,8 @@ public sealed unsafe class ParakeetLinear : IDisposable
 
     public int OutDim { get; }
     public int InDim { get; }
+
+    internal ParakeetLinear(float[] weight, float[]? bias, int outDim, int inDim) => (OutDim, InDim, _packed) = (outDim, inDim, new PackedLinearF32(weight, bias, outDim, inDim));
 
     internal ParakeetLinear(ParakeetWeights w, GgufTensorInfo info, float[]? bias, int outDim, int inDim)
     {

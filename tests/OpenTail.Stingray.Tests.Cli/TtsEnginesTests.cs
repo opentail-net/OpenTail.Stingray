@@ -42,6 +42,7 @@ public sealed class TtsEnginesTests
     [InlineData("Maya-1", "maya1")]
     [InlineData("KittenTTS", "kitten")]
     [InlineData("NeuTTS-Mini", "neutts-mini")]
+    [InlineData("Kale-TTS", "kale")]
     [InlineData(" kokoro ", "kokoro")]
     public void Aliases_MapToTheCanonicalName_CaseInsensitively(string alias, string canonical) =>
         Assert.Equal(canonical, TtsEngines.Canonical(alias));

@@ -42,7 +42,10 @@ public sealed class ParakeetMelExtractor
         MelCount = melFilterbank.Length / (NFft / 2 + 1);
     }
 
-    public static ParakeetMelExtractor FromWeights(ParakeetWeights w) => new(w.MelWindow, w.MelFilterbank);
+    public static ParakeetMelExtractor FromWeights(ParakeetWeights w) => new(w.MelWindow, w.MelFilterbank) { _lastFrameToo = w.Pieces is null };
+
+    /// <summary>Whether the frame that begins at the very end of the sound counts. CrispASR, which the GGUF files come from, takes it; NVIDIA's own code leaves it out.</summary>
+    private bool _lastFrameToo = true;
 
     /// <summary>
     /// Extracts an 80-channel log-mel spectrogram from 16kHz mono PCM audio samples.
@@ -53,7 +56,8 @@ public sealed class ParakeetMelExtractor
         int nSamples = pcm.Length;
         if (nSamples == 0) return [];
 
-        int t = nSamples / HopLength + 1;
+        int t = nSamples / HopLength + (_lastFrameToo ? 1 : 0);
+        if (t == 0) return [];
         var mel = new float[t * MelCount];
         SpectralKernels.LogMel(pcm, mel, t, _window, _melFb, HopLength, Preemph);
 

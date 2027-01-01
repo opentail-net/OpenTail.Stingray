@@ -35,20 +35,22 @@ public sealed class ParakeetTokenizer
     /// </summary>
     public static ParakeetTokenizer FromGguf(GgufModel model)
     {
-        var tokenizer = new ParakeetTokenizer();
-        if (model.Metadata.TryGetValue("tokenizer.ggml.tokens", out var obj) && obj is object[] tokens)
-        {
-            tokenizer._vocab.Clear();
-            tokenizer._idToToken.Clear();
+        return model.Metadata.TryGetValue("tokenizer.ggml.tokens", out var obj) && obj is object[] tokens
+            ? FromPieces([.. tokens.Select(static token => token?.ToString() ?? string.Empty)]) : new ParakeetTokenizer();
+    }
 
-            for (int i = 0; i < tokens.Length; i++)
-            {
-                string tok = tokens[i]?.ToString() ?? string.Empty;
-                tokenizer._vocab[tok] = i;
-                tokenizer._idToToken[i] = tok;
-            }
-            tokenizer._skipIds = [.. tokenizer._idToToken.Where(kv => kv.Value.StartsWith('<') && kv.Value.EndsWith('>')).Select(kv => kv.Key)];
+    /// <summary>A tokenizer with these pieces of text, in the order of their numbers.</summary>
+    internal static ParakeetTokenizer FromPieces(string[] pieces)
+    {
+        var tokenizer = new ParakeetTokenizer();
+        tokenizer._vocab.Clear();
+        tokenizer._idToToken.Clear();
+        for (int i = 0; i < pieces.Length; i++)
+        {
+            tokenizer._vocab[pieces[i]] = i;
+            tokenizer._idToToken[i] = pieces[i];
         }
+        tokenizer._skipIds = [.. tokenizer._idToToken.Where(kv => kv.Value.StartsWith('<') && kv.Value.EndsWith('>')).Select(kv => kv.Key)];
         return tokenizer;
     }
 

@@ -12,8 +12,8 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 
 `-e` picks the engine. The available ones are `kokoro` (default), `piper`, `f5tts`, `chatterbox`,
 `melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms`, `xtts`, `omnivoice`, `bark`,
-`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs`, `vibevoice`, `zonos`, `supertonic`, `kitten`, `neutts-mini`
-and `maya1`.
+`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs`, `vibevoice`, `zonos`, `supertonic`, `kitten`, `neutts-mini`,
+`kale` and `maya1`.
 
 | Pick | When | Speed on the reference CPU (shorter is faster) |
 |---|---|---|
@@ -24,6 +24,7 @@ and `maya1`.
 | **ZONOS3 Mini** | Natural speech at 44.1 kHz with ten English voices (`-v willow`), a voice it makes up (`-v random`), or a **clone of a voice** from a clip, no transcript needed | About 0.2x |
 | **Kitten TTS Mini** | Eight small English voices (`-v Luna`) from one file, no voice copying | About 0.2x |
 | **NeuTTS Mini 1** | Small, and it can **clone a voice** from a clip and its text; two English speakers of its own (`-v oscar`) | About 0.2x |
+| **Kale TTS 1 Base** | Ten English voices with character (`-v magnus`, a film-trailer narrator), on Kokoro's network | About 0.2x |
 | **NeuTTS 2E** | Nine English speakers with moods (`-v "paul happy"`) | About 0.8x |
 | **Chatterbox** (the original) | **Clone a voice** from about ten seconds, no transcript needed. English, and 22 other languages with `--language de` and the like | About 2x for a few sentences, 3x for a short one |
 | **Chatterbox-Turbo** | More expressive, English, its own voice | About 1x |
@@ -96,7 +97,7 @@ stingray transcribe speech.wav -m phonon-2 --words "Zyphra, Siobhan"   # after: 
 Which one makes the fewest mistakes, and how long each takes: the [transcription leaderboard](../4-performance/audio/transcription-leaderboard.md).
 
 `-m` picks the model: Whisper `tiny` (default), `base`, `small`, `medium`, `large-v3`, `turbo`;
-or `parakeet`, `phonon-2`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
+or `parakeet`, `phonon-2`, `conformer-ctc`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
 
 | Pick | When | Speed on the reference CPU |
 |---|---|---|

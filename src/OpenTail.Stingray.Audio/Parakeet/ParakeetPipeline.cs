@@ -31,21 +31,23 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
     }
 
     /// <summary>
-    /// Loads a real Parakeet ASR pipeline directly from a GGUF model file.
+    /// Loads a real Parakeet ASR pipeline directly from a GGUF model file, or a Conformer with a CTC head from NVIDIA's own .nemo file.
     /// </summary>
     public static ParakeetPipeline Load(string ggufPath)
     {
         if (string.IsNullOrWhiteSpace(ggufPath) || !File.Exists(ggufPath))
             throw new FileNotFoundException($"Parakeet GGUF model not found: {ggufPath}");
 
-        return new ParakeetPipeline(new ParakeetWeights(ggufPath), ownsWeights: true);
+        if (!ggufPath.EndsWith(".nemo", StringComparison.OrdinalIgnoreCase)) return new ParakeetPipeline(new ParakeetWeights(ggufPath), ownsWeights: true);
+        using var file = new NemoCheckpoint(ggufPath);
+        return new ParakeetPipeline(new ParakeetWeights(file), ownsWeights: true);
     }
 
     /// <summary>A pipeline over weights that others use too; disposing it leaves them loaded. Nothing in them changes, so requests can run side by side.</summary>
     public static ParakeetPipeline FromSharedWeights(ParakeetWeights weights) => new(weights, ownsWeights: false);
 
     private ParakeetPipeline(ParakeetWeights weights, bool ownsWeights)
-        : this(ParakeetMelExtractor.FromWeights(weights), ParakeetTokenizer.FromGguf(weights.Model), null, weights) => _ownsWeights = ownsWeights;
+        : this(ParakeetMelExtractor.FromWeights(weights), weights.Pieces is { } pieces ? ParakeetTokenizer.FromPieces(pieces) : ParakeetTokenizer.FromGguf(weights.Model), null, weights) => _ownsWeights = ownsWeights;
 
     /// <summary>
     /// Transcribes 16kHz audio samples into text with timestamps and speech segments.
@@ -110,7 +112,8 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
             : _decoder.DecodeGreedy(
                 ctcLogits: ctcLogits,
                 numFrames: numConformerFrames,
-                timeOffset: TimeSpan.Zero);
+                timeOffset: TimeSpan.Zero,
+                frameDurationSeconds: (float)(_weights.SubsampleFactor * _weights.HopLength) / _weights.SampleRate);
 
         return (fullText, segments);
     }

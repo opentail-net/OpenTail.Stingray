@@ -35,6 +35,22 @@ public sealed class ParakeetLibriSpeechTests
         ["librispeech_test_other_7902-96591-0001"] = "don't cry he said i was obliged to come",
     };
 
+    /// <summary>NVIDIA's Conformer-CTC Small from its own .nemo file: half the front end, other weight names. audio.cpp 4b3ff2cc writes the same four texts, its mistake in the third included (2027-01-01).</summary>
+    [Fact]
+    public void ConformerCtc_FromNvidiasOwnFile_WritesWhatAudioCppWrites()
+    {
+        string? model = AudioTestPaths.FindModelFile("stt_en_conformer_ctc_small.nemo"), clips = Find("examples/audio.cpp/assets/asr_validation/librispeech");
+        Assert.SkipUnless(model != null && clips != null, "stt_en_conformer_ctc_small.nemo or the LibriSpeech clips not found");
+        using var pipeline = OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline.Load(model!);
+        foreach (var (clip, text) in s_crispAsr)
+        {
+            var (samples, rate, _) = WavReader.ReadWav(Path.Combine(clips!, clip + ".wav"));
+            var heard = pipeline.Transcribe(new SpeechToTextRequest { AudioSamples = samples, SampleRate = rate });
+            Assert.Equal(text.Replace("i'm from", "i from"), heard.Text);
+            Assert.InRange(heard.Segments[^1].End.TotalSeconds, samples.Length / (double)rate * 0.7, samples.Length / (double)rate + 0.1); // a step is 40 ms here, not 80
+        }
+    }
+
     /// <summary>Phonon-2, whose 8-bit weights stay in 8 bits. CrispASR 0.8.29 writes the same four texts (2027-01-01).</summary>
     [Fact]
     public void Phonon2_WritesWhatIsSaid_AndReadsTheExpectedWords()

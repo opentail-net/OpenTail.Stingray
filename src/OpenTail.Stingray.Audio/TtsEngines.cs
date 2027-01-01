@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Audio;
 public static class TtsEngines
 {
     /// <summary>Canonical engine names in help-text order.</summary>
-    public const string Names = "kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten, neutts-mini";
+    public const string Names = "kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten, neutts-mini, kale";
 
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -23,7 +23,7 @@ public static class TtsEngines
         ["qwen"] = "qwentts", ["qwentts"] = "qwentts", ["qwen-tts"] = "qwentts", ["qwen-talker"] = "qwentts",
         ["fish"] = "fishspeech", ["fishspeech"] = "fishspeech", ["fish-speech"] = "fishspeech", ["s2"] = "fishspeech", ["s2-pro"] = "fishspeech",
         ["orpheus"] = "orpheus", ["orpheus-tts"] = "orpheus", ["orpheustts"] = "orpheus",
-        ["maya1"] = "maya1", ["maya-1"] = "maya1", ["maya"] = "maya1", ["kitten"] = "kitten", ["kitten-tts"] = "kitten", ["kittentts"] = "kitten", ["neutts-mini"] = "neutts-mini", ["neuttsmini"] = "neutts-mini", ["neutts-mini-1"] = "neutts-mini",
+        ["maya1"] = "maya1", ["maya-1"] = "maya1", ["maya"] = "maya1", ["kitten"] = "kitten", ["kitten-tts"] = "kitten", ["kittentts"] = "kitten", ["neutts-mini"] = "neutts-mini", ["neuttsmini"] = "neutts-mini", ["neutts-mini-1"] = "neutts-mini", ["kale"] = "kale", ["kale-tts"] = "kale",
         ["mms"] = "mms", ["mms-tts"] = "mms", ["mmstts"] = "mms",
         ["xtts"] = "xtts", ["xtts-v2"] = "xtts", ["xttsv2"] = "xtts",
         ["omnivoice"] = "omnivoice", ["omni"] = "omnivoice", ["k2-omnivoice"] = "omnivoice",

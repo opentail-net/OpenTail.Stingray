@@ -65,6 +65,8 @@ public static class TtsEngineCatalog
             "Named voices (tara is the default). Emotion tags such as <laugh> in the text are passed through to the model."),
         "kitten" => new(true, true, false, false, false,
             "English, 24 kHz. Voices: Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki and Leo (default)."),
+        "kale" => new(true, true, false, false, false,
+            "English, 24 kHz. Voices: kenzie (default), simone, amy, frankie, darlene, owen, toby, jack, earl and magnus, or those in the voices folder beside the model."),
         "neutts-mini" => new(true, false, true, true, false,
             "24 kHz. Voices: amelia (default) and oscar speak English; jonas, lena, felix (German), camille, chloe, louis (French), lucia, carmen, diego (Spanish), giulia, marco (Italian), rafael, beatriz (Portuguese). " +
             "Copies a voice from a recording of up to 20 seconds and its exact text (reference_text).", Language: true),
@@ -137,6 +139,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
         "orpheus" => OrpheusPipeline.Load(modelPath),
         "kitten" => KittenPipeline.Load(modelPath),
+        "kale" => KokoroPipeline.LoadPyTorch(modelPath),
         "neutts-mini" => NeuTtsMiniPipeline.Load(modelPath),
         "maya1" => Maya1Pipeline.Load(modelPath),
         "parler" => ParlerFullPipeline.Load(modelPath, auxiliaryPath),

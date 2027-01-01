@@ -54,6 +54,7 @@ $table = @(
     @("parakeet-tdt-0.6b-v3", "parakeet", "parakeet-tdt-0.6b-v3/parakeet-tdt-0.6b-v3-q4_k.gguf", "crisp"),
     @("phonon-2", "phonon-2", "phonon-2/phonon2-q8_0.gguf", "crisp"),
     @("citrinet-256", "citrinet", "citrinet-asr/Citrinet-ASR-GGUF/citrinet-asr-q8_0.gguf", "audio", "", "citrinet_asr"),
+    @("conformer-ctc-small", "conformer-ctc", "conformer-ctc-small/stt_en_conformer_ctc_small.nemo", "audio", "conformer-ctc-small/audiocpp", "nemo_conformer_ctc"),
     @("cohere-2-nano", "cohere", "cohere-transcribe-2-nano/model.safetensors", "audio", "cohere-transcribe-2-nano/cohere-transcribe-2.0-nano-bf16.gguf", "cohere_asr2"),
     @("cohere-2", "cohere", "cohere-transcribe-2/model.safetensors", "audio", "cohere-transcribe-2", "cohere_asr2"),
     @("voxtral-mini-realtime", "voxtral", "voxtral-mini-realtime", "audio", "voxtral-mini-realtime", "voxtral_realtime"),
@@ -146,7 +147,7 @@ for ($round = 1; $round -le $Rounds; $round++) {
             Measure-One $name "ours" $Stingray @("stt", "-m", $variant, "--model-file", $path, "-i", $wav.FullName, "-l", "en") $wav.BaseName $truth $sound $ours
             if ($OursOnly) { continue }
             if ($cpp -eq "crisp" -and $CrispAsr) { Measure-One $name "cpp" $CrispAsr @("-m", $path, "-f", $wav.FullName, "-l", "en", "-t", "$Threads", "--gpu-backend", "cpu") $wav.BaseName $truth $sound $crisp }
-            if ($cpp -eq "audio" -and $AudioCpp -and $other) { Measure-One $name "cpp" $AudioCpp @("--task", "asr", "--family", $family, "--model", $other, "--backend", "cpu", "--threads", "$Threads", "--language", "en", "--audio", $wav.FullName) $wav.BaseName $truth $sound $audio }
+            if ($cpp -eq "audio" -and $AudioCpp -and $other) { Measure-One $name "cpp" $AudioCpp (@("--task", "asr", "--family", $family, "--model", $other, "--backend", "cpu", "--threads", "$Threads", "--audio", $wav.FullName) + $(if ($family -ne "nemo_conformer_ctc") { @("--language", "en") } else { @("--model-spec-override", (Join-Path $AudioCpp "../../../model_specs/$family.json")) })) $wav.BaseName $truth $sound $audio }
         }
     }
 }

@@ -40,6 +40,7 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."**. Tim
 | Supertonic 3 (2027-01-01, F1, seed 1) | [tts-supertonic-3.mp3](tts-supertonic-3.mp3) | 7.86s in 0.6s (0.08x) |
 | Kitten TTS Mini 0.8 (2027-01-01, Leo) | [tts-kitten-mini.mp3](tts-kitten-mini.mp3) | 3.37s in 0.7s (0.20x) |
 | NeuTTS Mini 1 (2027-01-01, amelia) | [tts-neutts-mini.mp3](tts-neutts-mini.mp3) | 3.64s in 0.7s (0.18x) |
+| Kale TTS 1 Base (2027-01-01, simone) | [tts-kale-base.mp3](tts-kale-base.mp3) | 5.72s in 1.6s (0.27x) |
 | Maya1 (2027-01-01, the makers' own example of a description, seed 1) | [tts-maya1.mp3](tts-maya1.mp3) | 2.39s in 17.2s (7.2x) |
 | ZONOS3 Mini (2027-01-01, Savannah, seed 1) | [tts-zonos3-mini.mp3](tts-zonos3-mini.mp3) | 5.93s in 1.1s (0.18x) |
 | Chatterbox-Turbo (2027-01-01, seed 1) | [chatterbox-sample.wav](chatterbox-sample.wav) | 3.12s in 3.3s (1.05x) |

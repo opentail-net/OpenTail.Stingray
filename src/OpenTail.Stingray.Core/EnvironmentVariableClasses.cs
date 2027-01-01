@@ -319,6 +319,8 @@ public static class EnvironmentVariableClasses
         ["STINGRAY_TTS_F5TTS_AUX"] = "stable",
         ["STINGRAY_TTS_KITTEN"] = "stable",
         ["STINGRAY_TTS_KITTEN_AUX"] = "stable",
+        ["STINGRAY_TTS_KALE"] = "stable",
+        ["STINGRAY_TTS_KALE_AUX"] = "stable",
         ["STINGRAY_TTS_NEUTTS_MINI"] = "stable",
         ["STINGRAY_TTS_NEUTTS_MINI_AUX"] = "stable",
         ["STINGRAY_TTS_MAYA1"] = "stable",

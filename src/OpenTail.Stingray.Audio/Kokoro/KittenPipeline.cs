@@ -42,7 +42,7 @@ public sealed class KittenPipeline : ITextToSpeechPipeline
         try
         {
             var source = new AudioCppPackedTensorSource(file);
-            var weights = new KokoroWeights(file, name => Read(source, NameInFile(name)), [3, 3], plainSynthesis: true);
+            var weights = new KokoroWeights(file, name => Read(source, "kitten/" + PythonName(name)), [3, 3], plainSynthesis: true);
             return new KittenPipeline(new KokoroModel(weights: weights), s_voices.ToDictionary(static voice => voice.Name, voice => source.GetTensor("kitten/voices." + voice.Id), StringComparer.OrdinalIgnoreCase));
         }
         catch
@@ -84,15 +84,15 @@ public sealed class KittenPipeline : ITextToSpeechPipeline
     private static float[]? Read(AudioCppPackedTensorSource source, string name) =>
         source.HasTensor(name + "_g") ? WeightNorm.Fold(source.GetTensor(name + "_g"), source.GetTensor(name + "_v")) : source.HasTensor(name) ? source.GetTensor(name) : null;
 
-    /// <summary>What a weight of <see cref="KokoroWeights"/> is called in this file, which keeps the names of the Python code.</summary>
-    internal static string NameInFile(string name)
+    /// <summary>What a weight of <see cref="KokoroWeights"/> is called in the makers' Python code, and so in every file that keeps those names.</summary>
+    internal static string PythonName(string name)
     {
         const string Layer = "bert.encoder.albert_layer_groups.0.albert_layers.0.";
         if (name.StartsWith("pred.dur_enc.", StringComparison.Ordinal))
         {
             int block = name["pred.dur_enc.".Length] - '0';
             string rest = name["pred.dur_enc.0.".Length..];
-            return "kitten/predictor.text_encoder.lstms." + (rest.StartsWith("lstm.", StringComparison.Ordinal) ? $"{2 * block}.{rest["lstm.".Length..]}" : $"{2 * block + 1}.fc.{rest["adaln.".Length..]}");
+            return "predictor.text_encoder.lstms." + (rest.StartsWith("lstm.", StringComparison.Ordinal) ? $"{2 * block}.{rest["lstm.".Length..]}" : $"{2 * block + 1}.fc.{rest["adaln.".Length..]}");
         }
         foreach (var (ours, theirs) in new[]
         {
@@ -110,9 +110,9 @@ public sealed class KittenPipeline : ITextToSpeechPipeline
             int adain = file.IndexOf(".adain", StringComparison.Ordinal);
             if (adain >= 0) file = file.StartsWith("decoder.generator.", StringComparison.Ordinal) // adain1.0.weight there, adain1.weight elsewhere
                 ? file.Insert(file.LastIndexOf('.'), ".fc") : file.Replace(".adain1.", ".norm1.fc.").Replace(".adain2.", ".norm2.fc.");
-            return "kitten/" + file;
+            return file;
         }
-        return "kitten/" + name;
+        return name;
     }
 
     public void Dispose() => _model.Dispose();

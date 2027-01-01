@@ -33,6 +33,18 @@ public sealed class KokoroModel : IDisposable
         return new KokoroModel(512, 3, weights);
     }
 
+    /// <summary>The network from the PyTorch file that Kokoro and the models made from it are published as (<c>kokoro-v1_0.pth</c>, <c>kale-tts-1-base.pth</c>), at full precision and without a voice.</summary>
+    internal static KokoroModel LoadPyTorch(string modelPath)
+    {
+        using var file = TorchCheckpointReader.Open(modelPath);
+        return new KokoroModel(weights: new KokoroWeights(null, name =>
+        {
+            string python = KittenPipeline.PythonName(name);
+            python = python.Insert(python.IndexOf('.'), ".module"); // each part was saved from inside its multi-GPU wrapper
+            return file.Contains(python + "_g") ? WeightNorm.Fold(file.ReadF32(python + "_g"), file.ReadF32(python + "_v")) : file.Contains(python) ? file.ReadF32(python) : null;
+        }, [3, 7, 11], plainSynthesis: false));
+    }
+
     /// <summary>
     /// Executes the full Kokoro neural graph: PLBERT -> Duration Predictor -> Length Regulator -> AdaIN Decoder -> iSTFT.
     /// </summary>

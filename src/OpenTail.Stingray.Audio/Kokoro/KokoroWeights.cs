@@ -12,7 +12,8 @@ namespace OpenTail.Stingray.Audio.Kokoro;
 /// </summary>
 public sealed class KokoroWeights : IDisposable
 {
-    public GgufModel Model { get; }
+    /// <summary>The GGUF file the weights came from; null when they came from the makers' PyTorch file.</summary>
+    public GgufModel? Model { get; }
     public GgufModel? VoiceModel { get; }
 
     /// <summary>
@@ -29,15 +30,11 @@ public sealed class KokoroWeights : IDisposable
     private const int VoiceRowDim = 256;
 
     /// <summary>Real per-length style vector: <c>pack[phonemeLength-1]</c>, clamped to the table's real row range (510 rows) the same way a phoneme string longer than the table would need to be in the real Python reference.</summary>
-    public float[]? GetStyleVector(int phonemeLength)
-    {
-        if (VoiceTable is null) return null;
-        int rows = VoiceTable.Length / VoiceRowDim;
-        int row = Math.Clamp(phonemeLength - 1, 0, rows - 1);
-        var result = new float[VoiceRowDim];
-        Array.Copy(VoiceTable, row * VoiceRowDim, result, 0, VoiceRowDim);
-        return result;
-    }
+    public float[]? GetStyleVector(int phonemeLength) => VoiceTable is null ? null : StyleVector(VoiceTable, phonemeLength);
+
+    /// <summary>The style of a voice for a text of so many phonemes.</summary>
+    internal static float[] StyleVector(float[] table, int phonemeLength) =>
+        table.AsSpan(Math.Clamp(phonemeLength - 1, 0, table.Length / VoiceRowDim - 1) * VoiceRowDim, VoiceRowDim).ToArray();
 
     // --- Architecture hyperparameters (kokoro.* KV keys) ---
     public int HiddenDim { get; }          // kokoro.hidden_dim (decoder/predictor working dim), 512
@@ -97,10 +94,10 @@ public sealed class KokoroWeights : IDisposable
     }
 
     /// <summary>The same network from a file that names its weights differently: <paramref name="read"/> gets a name from this class and returns the values, or null when there are none.</summary>
-    internal KokoroWeights(GgufModel model, Func<string, float[]?>? read, int[] resblockKernels, bool plainSynthesis)
+    internal KokoroWeights(GgufModel? model, Func<string, float[]?>? read, int[] resblockKernels, bool plainSynthesis)
     {
         Model = model;
-        _read = read ?? (name => Model.FindTensor(name) is { } info ? DequantTensor(Model, info) : null);
+        _read = read ?? (name => Model!.FindTensor(name) is { } info ? DequantTensor(Model, info) : null);
         PlainSynthesis = plainSynthesis;
 
         HiddenDim = GetInt("kokoro.hidden_dim", 512);
@@ -136,11 +133,11 @@ public sealed class KokoroWeights : IDisposable
     }
 
     private int GetInt(string key, int fallback) =>
-        Model.Metadata.TryGetValue(key, out var v) ? Convert.ToInt32(v) : fallback;
+        Model is not null && Model.Metadata.TryGetValue(key, out var v) ? Convert.ToInt32(v) : fallback;
 
     private int[] GetIntArray(string key, int[] fallback)
     {
-        if (Model.Metadata.TryGetValue(key, out var v) && v is System.Collections.IEnumerable e and not string)
+        if (Model is not null && Model.Metadata.TryGetValue(key, out var v) && v is System.Collections.IEnumerable e and not string)
         {
             var list = new System.Collections.Generic.List<int>();
             foreach (var item in e) list.Add(Convert.ToInt32(item));
@@ -174,7 +171,7 @@ public sealed class KokoroWeights : IDisposable
     public void Dispose()
     {
         VoiceModel?.Dispose();
-        Model.Dispose();
+        Model?.Dispose();
     }
 }
 

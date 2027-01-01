@@ -189,10 +189,28 @@ public static unsafe class ConformerKernels
             x = HifiGanKernels.Conv1dPadded(x, channels, height * width, mix, mixBias, channels, kernel: 1, dilation: 1, pad: 0); // every place of the image is one time step
             activation(x);
         }
+        outFrames = height;
+        return StepByStep(x, channels, height, width);
+    }
+
+    /// <summary>The front end of the older Conformer: two convolutions over all channels, each at half the length and half the bands. The result is [frames, channels * bands].</summary>
+    public static float[] SubsampleByFour(float[] mel, int frames, int bands, float[] first, float[] firstBias, float[] second, float[] secondBias, Action<float[]> activation, out int outFrames)
+    {
+        int channels = firstBias.Length;
+        float[] x = Conv2d(mel, 1, frames, bands, first, firstBias, channels, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int height, out int width);
+        activation(x);
+        x = Conv2d(x, channels, height, width, second, secondBias, channels, kernel: 3, stride: 2, pad: 1, padEnd: 1, out height, out width);
+        activation(x);
+        outFrames = height;
+        return StepByStep(x, channels, height, width);
+    }
+
+    /// <summary>From [channel, frame, band] to [frame, channel * band].</summary>
+    private static float[] StepByStep(float[] x, int channels, int height, int width)
+    {
         var output = new float[x.Length];
         for (int c = 0; c < channels; c++)
             for (int t = 0; t < height; t++) x.AsSpan((c * height + t) * width, width).CopyTo(output.AsSpan((t * channels + c) * width));
-        outFrames = height;
         return output;
     }
 
