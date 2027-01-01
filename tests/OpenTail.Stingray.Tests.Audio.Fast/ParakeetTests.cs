@@ -57,6 +57,29 @@ public sealed class ParakeetTests
         Assert.Equal(text, decoded, ignoreCase: true);
     }
 
+    /// <summary>A word's first piece belongs to that word alone. Until 2027-01-01 it also ended the word before it, so that subtitles said "ask not", "not what".</summary>
+    [Fact]
+    public void CtcDecoder_GivesEachWordItsOwnSegment()
+    {
+        var tokenizer = new ParakeetTokenizer();
+        int[] ids = [.. Enumerable.Range(4, tokenizer.VocabSize - 4)];
+        int[] starts = [.. ids.Where(i => tokenizer.GetToken(i).StartsWith('\u2581') && tokenizer.GetToken(i).Length > 1).Take(3)];
+        int rest = ids.First(i => !tokenizer.GetToken(i).StartsWith('\u2581'));
+        int[] frames = [0, starts[0], starts[0], 0, starts[1], rest, rest, 0, rest, starts[2], 0]; // a repeat after a blank is a new piece
+        var (text, tokens, segments) = new ParakeetCtcDecoder(tokenizer).DecodeGreedy([.. frames.Select(Logits)], frames.Length, TimeSpan.FromSeconds(1));
+
+        Assert.Equal([starts[0], starts[1], rest, rest, starts[2]], tokens);
+        Assert.Equal(text, string.Join(' ', segments.Select(s => s.Text)));
+        Assert.Equal([(1.08, 1.24), (1.32, 1.72), (1.72, 1.80)], segments.Select(s => (Math.Round(s.Start.TotalSeconds, 2), Math.Round(s.End.TotalSeconds, 2))));
+
+        float[] Logits(int token)
+        {
+            var logits = new float[tokenizer.VocabSize];
+            logits[token] = 5;
+            return logits;
+        }
+    }
+
     // ParakeetConformerEncoder is now a real, weight-driven port (no procedural fast-path
     // constructor exists anymore -- see docs/audio-review-progress.md's Parakeet section).
     // Encoder/decoder/pipeline coverage against real GGUF weights lives in

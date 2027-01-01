@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Audio.Parakeet;
 
@@ -35,116 +36,18 @@ public sealed class ParakeetCtcDecoder : IDisposable
             return (string.Empty, [], []);
         }
 
-        var emittedTokens = new List<int>();
-        var frameTokens = new int[numFrames];
-        var tokenProbabilities = new float[numFrames];
-
-        // 1. Compute frame-level argmax token predictions directly from the real CTC logits.
+        // The likeliest token of each frame; then repeats become one and blanks go.
+        var pieces = new List<(int Token, int Frame, int Duration)>();
+        int previous = -1;
         for (int f = 0; f < numFrames; f++)
         {
-            var logits = ctcLogits[f];
-            int bestToken = BlankTokenId;
-            float maxLogit = float.NegativeInfinity;
-            for (int v = 0; v < logits.Length; v++)
-            {
-                if (logits[v] > maxLogit)
-                {
-                    maxLogit = logits[v];
-                    bestToken = v;
-                }
-            }
-
-            frameTokens[f] = bestToken;
-            tokenProbabilities[f] = 1.0f / (1.0f + MathF.Exp(-Math.Clamp(maxLogit, -20f, 20f)));
+            int token = TensorPrimitives.IndexOfMax(ctcLogits[f]);
+            if (token == previous && token != BlankTokenId) pieces[^1] = pieces[^1] with { Duration = f + 1 - pieces[^1].Frame };
+            else if (token != BlankTokenId) pieces.Add((token, f, 1));
+            previous = token;
         }
-
-        // 2. CTC Collapse: remove repeated consecutive tokens and blank tokens
-        int prevToken = -1;
-        var segmentTokens = new List<int>();
-        var segments = new List<SpeechSegment>();
-        int segmentStartFrame = 0;
-        int segId = 0;
-
-        for (int f = 0; f < numFrames; f++)
-        {
-            int t = frameTokens[f];
-
-            if (t != BlankTokenId && t != prevToken)
-            {
-                emittedTokens.Add(t);
-                segmentTokens.Add(t);
-
-                if (segmentTokens.Count == 1)
-                {
-                    segmentStartFrame = f;
-                }
-            }
-
-            // Word / clause boundary detection on whitespace token prefix
-            string tokStr = _tokenizer.GetToken(t);
-            if (tokStr.StartsWith("\u2581") && segmentTokens.Count > 1)
-            {
-                TimeSpan start = timeOffset + TimeSpan.FromSeconds(segmentStartFrame * frameDurationSeconds);
-                TimeSpan end = timeOffset + TimeSpan.FromSeconds((f + 1) * frameDurationSeconds);
-
-                string segText = _tokenizer.Decode(segmentTokens.ToArray());
-                if (!string.IsNullOrWhiteSpace(segText))
-                {
-                    segments.Add(new SpeechSegment
-                    {
-                        Id = segId++,
-                        Start = start,
-                        End = end,
-                        Text = segText,
-                        Tokens = segmentTokens.ToArray(),
-                        Probability = tokenProbabilities[f]
-                    });
-                }
-                segmentTokens.Clear();
-                segmentTokens.Add(t);
-                segmentStartFrame = f;
-            }
-
-            prevToken = t;
-        }
-
-        // Flush trailing segment
-        if (segmentTokens.Count > 0)
-        {
-            TimeSpan start = timeOffset + TimeSpan.FromSeconds(segmentStartFrame * frameDurationSeconds);
-            TimeSpan end = timeOffset + TimeSpan.FromSeconds(numFrames * frameDurationSeconds);
-            string segText = _tokenizer.Decode(segmentTokens.ToArray());
-
-            if (!string.IsNullOrWhiteSpace(segText))
-            {
-                segments.Add(new SpeechSegment
-                {
-                    Id = segId,
-                    Start = start,
-                    End = end,
-                    Text = segText,
-                    Tokens = segmentTokens.ToArray(),
-                    Probability = tokenProbabilities[^1]
-                });
-            }
-        }
-
-        string fullText = _tokenizer.Decode(emittedTokens.ToArray());
-
-        if (segments.Count == 0 && !string.IsNullOrWhiteSpace(fullText))
-        {
-            segments.Add(new SpeechSegment
-            {
-                Id = 0,
-                Start = timeOffset,
-                End = timeOffset + TimeSpan.FromSeconds(numFrames * frameDurationSeconds),
-                Text = fullText,
-                Tokens = emittedTokens.ToArray(),
-                Probability = 0.95f
-            });
-        }
-
-        return (fullText, emittedTokens.ToArray(), segments);
+        int[] tokens = [.. pieces.Select(p => p.Token)];
+        return (_tokenizer.Decode(tokens), tokens, ParakeetWords.Segments(_tokenizer, pieces, numFrames, timeOffset, frameDurationSeconds));
     }
 
     public void Dispose()

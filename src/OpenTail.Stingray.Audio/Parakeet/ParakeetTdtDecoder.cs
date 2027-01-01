@@ -82,34 +82,7 @@ public sealed class ParakeetTdtDecoder
         var emitted = DecodeTokens(encoderFrames, numFrames);
         int[] tokens = emitted.Select(x => x.Token).ToArray();
 
-        // One segment per word: a new word starts at a piece with the SentencePiece word marker.
-        var segments = new List<SpeechSegment>();
-        var word = new List<int>();
-        int wordStart = 0, wordEnd = 0;
-        void Flush()
-        {
-            if (word.Count == 0) return;
-            string text = _tokenizer.Decode(word.ToArray());
-            if (!string.IsNullOrWhiteSpace(text))
-                segments.Add(new SpeechSegment
-                {
-                    Id = segments.Count,
-                    Start = timeOffset + TimeSpan.FromSeconds(wordStart * frameDurationSeconds),
-                    End = timeOffset + TimeSpan.FromSeconds(Math.Min(numFrames, wordEnd) * frameDurationSeconds),
-                    Text = text,
-                    Tokens = word.ToArray(),
-                });
-            word.Clear();
-        }
-        foreach (var (tok, frame, dur) in emitted)
-        {
-            if (word.Count > 0 && _tokenizer.GetToken(tok).StartsWith('▁')) Flush();
-            if (word.Count == 0) wordStart = frame;
-            word.Add(tok);
-            wordEnd = frame + Math.Max(1, dur);
-        }
-        Flush();
-
+        List<SpeechSegment> segments = ParakeetWords.Segments(_tokenizer, emitted, numFrames, timeOffset, frameDurationSeconds);
         return (_tokenizer.Decode(tokens).Trim(), tokens, segments);
     }
 
