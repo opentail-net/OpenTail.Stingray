@@ -7,11 +7,13 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanBf16HcTests
 {
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, true)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, false)]
-    public unsafe void StoredHcMatchesCpuForDecodeAndTiledPrefill(bool downQ8, bool upQ8, bool injectQ8)
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, true, true)]
+    public unsafe void StoredHcMatchesCpuForDecodeAndTiledPrefill(bool downQ8, bool upQ8, bool injectQ8, bool contiguous)
     {
         VulkanBackend? device;
         try { device = new VulkanBackend(); }
@@ -49,8 +51,11 @@ public sealed class Qwen4VulkanBf16HcTests
             for (int i = 0; i < expected.Length; i++)
                 Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, 0.0003f);
         }
-        fixed (byte* d = down, u = up, j = inj)
+        byte[] joined = [.. down, .. inj];
+        fixed (byte* d0 = down, u = up, j0 = inj, both = joined)
         {
+            byte* d = contiguous ? both : d0;
+            byte* j = contiguous ? both + down.Length : j0;
             var dref = new Qwen4ExpTensorRef("down", new GgufTensorInfo("down", 2, [full, rank], dt, 0), d);
             var uref = new Qwen4ExpTensorRef("up", new GgufTensorInfo("up", 2, [rank, full], ut, 0), u);
             var jref = new Qwen4ExpTensorRef("inj", new GgufTensorInfo("inj", 2, [full, hc], jt, 0), j);
@@ -69,6 +74,7 @@ public sealed class Qwen4VulkanBf16HcTests
                 Assert.True(ops.TryMix(residual.AsSpan(t * full, full), norm, dref, uref, jref,
                     actual.AsSpan(t * width, width), actualInj.AsSpan(t * hc, hc), hc, width, rank, 1e-6f));
             Assert.Equal(tokens * 2, ops.MixCalls);
+            Assert.Equal(contiguous ? tokens + 2 : 0, ops.CombinedProjections);
             Match(expected, actual);
             Match(expectedInj, actualInj);
         }

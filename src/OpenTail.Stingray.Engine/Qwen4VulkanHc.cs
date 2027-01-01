@@ -10,10 +10,24 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
     private Tensor? _res, _block, _inject, _transformX, _transformW, _transformOut;
     private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024);
     private float[] _xn = [], _lo = [], _activated = [], _gates = [];
-    private float[] _batchInput = [], _batchMixed = [], _batchInject = [];
+    private float[] _batchInput = [], _batchMixed = [], _batchInject = [], _batchBoth = [];
     private float[] _roundedInput = [];
     private byte[] _quantizedInput = [];
     internal int MixCalls { get; private set; }
+    internal int CombinedProjections { get; private set; }
+
+    // GGUF may store down and injection rows in one contiguous tensor.
+    private static bool TryCombined(Qwen4ExpTensorRef down, Qwen4ExpTensorRef? inject, int cols, int rank, int hc,
+        out Qwen4ExpTensorRef combined)
+    {
+        combined = default;
+        if (inject is not { } j || j.DType != down.DType
+            || j.DataPtr != down.DataPtr + down.Info.ByteSize) return false;
+        var info = down.Info with { Name = down.Name + "+inject", Dimensions = [cols, checked(rank + hc)] };
+        if (info.ByteSize > 512L * 1024 * 1024) return false;
+        combined = new Qwen4ExpTensorRef(info.Name, info, down.DataPtr);
+        return true;
+    }
     private readonly Lock _gate = new();
     private bool _disposed;
     internal int CombineCalls { get; private set; }
@@ -88,15 +102,25 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_xn.Length < full) { _xn = new float[full]; _gates = new float[full]; }
-            if (_lo.Length < rank) { _lo = new float[rank]; _activated = new float[rank]; }
+            if (_lo.Length < checked(rank + hc)) _lo = new float[rank + hc];
+            if (_activated.Length < rank) _activated = new float[rank];
             Transform(residual[..full], norm[..full], _xn.AsSpan(0, full), width, hc, 0, eps);
             var projectedInput = ProjectionInput(_xn.AsSpan(0, full), full, 1, down.DType);
-            if (!_projections.TryProject(down, projectedInput, _lo.AsSpan(0, rank))) return false;
-            if (injectWeight is { } w)
+            if (TryCombined(down, injectWeight, full, rank, hc, out var combined))
             {
-                var injectInput = w.DType == down.DType ? projectedInput
-                    : ProjectionInput(_xn.AsSpan(0, full), full, 1, w.DType);
-                if (!_projections.TryProject(w, injectInput, inject[..hc])) return false;
+                if (!_projections.TryProject(combined, projectedInput, _lo.AsSpan(0, rank + hc))) return false;
+                _lo.AsSpan(rank, hc).CopyTo(inject);
+                CombinedProjections++;
+            }
+            else
+            {
+                if (!_projections.TryProject(down, projectedInput, _lo.AsSpan(0, rank))) return false;
+                if (injectWeight is { } w)
+                {
+                    var injectInput = w.DType == down.DType ? projectedInput
+                        : ProjectionInput(_xn.AsSpan(0, full), full, 1, w.DType);
+                    if (!_projections.TryProject(w, injectInput, inject[..hc])) return false;
+                }
             }
             Transform(_lo.AsSpan(0, rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, rank), rank, hc, 1, eps);
             if (!_projections.TryProject(up, ProjectionInput(_activated.AsSpan(0, rank), rank, 1, up.DType), _gates.AsSpan(0, full))) return false;
@@ -147,8 +171,22 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
                 int count = Math.Min(tile, tokens - start);
                 residual.AsSpan(start * full, count * full).CopyTo(_batchInput);
                 Transform(_batchInput.AsSpan(0, count * full), norm[..full], _xn.AsSpan(0, count * full), width, hc, 0, eps, count);
-                if (!Project(down, _xn, _lo, count, full, rank)) return false;
-                if (injectWeight is { } w && !Project(w, _xn, _batchInject, count, full, hc, reuseInput: w.DType == down.DType)) return false;
+                if (TryCombined(down, injectWeight, full, rank, hc, out var combined))
+                {
+                    Grow(ref _batchBoth, checked(capacity * (rank + hc)));
+                    if (!Project(combined, _xn, _batchBoth, count, full, rank + hc)) return false;
+                    for (int t = 0; t < count; t++)
+                    {
+                        _batchBoth.AsSpan(t * (rank + hc), rank).CopyTo(_lo.AsSpan(t * rank));
+                        _batchBoth.AsSpan(t * (rank + hc) + rank, hc).CopyTo(_batchInject.AsSpan(t * hc));
+                    }
+                    CombinedProjections++;
+                }
+                else
+                {
+                    if (!Project(down, _xn, _lo, count, full, rank)) return false;
+                    if (injectWeight is { } w && !Project(w, _xn, _batchInject, count, full, hc, reuseInput: w.DType == down.DType)) return false;
+                }
                 Transform(_lo.AsSpan(0, count * rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, count * rank), rank, hc, 1, eps, count);
                 if (!Project(up, _activated, _gates, count, rank, full)) return false;
                 Transform(_xn.AsSpan(0, count * full), _gates.AsSpan(0, count * full), _batchMixed.AsSpan(0, count * width), width, hc, 2, eps, count);
