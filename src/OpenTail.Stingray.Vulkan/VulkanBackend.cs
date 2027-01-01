@@ -3341,6 +3341,9 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
                 _matVecF32Pipeline ??= new ComputePipeline(this, Shaders.MatVecF32, 3, pushConstantSize: sizeof(MatVecParams));
                 DispatchOrRecord(_matVecF32Pipeline, bufs, (totalRows + 7) / 8, &p);
                 break;
+            case DType.BFloat16:
+                SgemmBf16Full(output, vector, matrix, 1, (int)vector.ElementCount, (int)output.ElementCount);
+                break;
             case DType.Float16:
                 _matVecF16Pipeline ??= new ComputePipeline(this, Shaders.MatVecF16, 3, pushConstantSize: sizeof(MatVecParams));
                 DispatchOrRecord(_matVecF16Pipeline, bufs, (totalRows + 7) / 8, &p);
@@ -4612,6 +4615,16 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
 
     /// <inheritdoc />
     public bool ComputesInFull(DType weights) => MinSubgroupSize >= 16 && (weights == DType.BFloat16 || IsQuantGemmDType(weights));
+
+    /// <summary>Multiply F32 inputs by raw BF16 weights with F32 arithmetic throughout.</summary>
+    public void SgemmBf16Full(Tensor C, Tensor A, Tensor B, int M, int K, int N)
+    {
+        if (A.DType != DType.Float32 || B.DType != DType.BFloat16)
+            throw new ArgumentException("Expected F32 inputs and BF16 weights.");
+        var p = new SgemmParams { M = (uint)M, N = (uint)N, K = (uint)K };
+        DispatchTiled(_sgemmBf16WFullPipeline ??= new ComputePipeline(this, Shaders.SgemmBf16WFull, 3,
+            pushConstantSize: sizeof(SgemmParams)), C, A, B, p);
+    }
 
     /// <inheritdoc />
     public void SgemmFull(Tensor C, Tensor A, Tensor B, int M, int K, int N)

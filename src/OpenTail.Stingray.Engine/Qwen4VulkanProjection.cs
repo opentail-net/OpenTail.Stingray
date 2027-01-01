@@ -82,7 +82,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         _scratch = scratch;
         _gate = scratch?.Gate ?? new Lock();
         _dtype = weight.DType;
-        if (_dtype is not (DType.Float32 or DType.Float16 or DType.Q8_0 or DType.Q4_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K))
+        if (_dtype is not (DType.Float32 or DType.Float16 or DType.BFloat16 or DType.Q8_0 or DType.Q4_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K))
             throw new NotSupportedException($"Vulkan Qwen4 output projection does not support {_dtype}.");
         if (weight.Info.Dimensions.Length != 2) throw new ArgumentException("Expected a matrix.", nameof(weight));
         _cols = checked((int)weight.Info.Dimensions[0]);
@@ -203,7 +203,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
             Project(input.AsSpan(0, _cols), output.AsSpan(0, _rows));
             return true;
         }
-        if (_dtype == DType.Float16 || (_dtype != DType.Float32 && _cols % 256 != 0)
+        if (_dtype == DType.Float16 || (_dtype is not (DType.Float32 or DType.BFloat16) && _cols % 256 != 0)
             || 16L * _rows > 16 * 1024 * 1024) return false;
         lock (_gate)
         {
@@ -219,6 +219,7 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
                 _batchHost.AsSpan(count * _cols).Clear();
                 _gpu.UploadInto(_batchInput, _batchHost);
                 if (_dtype == DType.Float32) _gpu.Sgemm(_batchOutput, _batchInput, _weight, tile, _cols, _rows);
+                else if (_dtype == DType.BFloat16) _gpu.SgemmBf16Full(_batchOutput, _batchInput, _weight, tile, _cols, _rows);
                 else _gpu.SgemmQuant(_batchOutput, _batchInput, _weight, tile, _cols, _rows, _dtype);
                 _gpu.Download(_batchOutput, output.AsSpan(at * _rows, count * _rows));
             }

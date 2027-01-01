@@ -8,6 +8,70 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanProjectionScratchTests
 {
+    [Theory]
+    [InlineData(35, 19)]
+    [InlineData(256, 64)]
+    public unsafe void Bf16ProjectionMatchesFullPrecisionReference(int cols, int rows)
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        ushort[] weights = new ushort[cols * rows], other = new ushort[cols * rows];
+        float[] input = new float[cols * 3];
+        for (int i = 0; i < weights.Length; i++)
+        {
+            weights[i] = (ushort)(BitConverter.SingleToUInt32Bits(0.03f * MathF.Sin(i * 0.13f)) >> 16);
+            other[i] = (ushort)(BitConverter.SingleToUInt32Bits(0.02f * MathF.Cos(i * 0.17f)) >> 16);
+        }
+        for (int i = 0; i < input.Length; i++) input[i] = MathF.Sin(i * 0.07f);
+        float[] Reference(ushort[] w, ReadOnlySpan<float> x)
+        {
+            float[] result = new float[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                double sum = 0;
+                for (int c = 0; c < cols; c++)
+                    sum += BitConverter.UInt32BitsToSingle((uint)w[r * cols + c] << 16) * (double)x[c];
+                result[r] = (float)sum;
+            }
+            return result;
+        }
+        static void Match(float[] expected, float[] actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, 0.0002f);
+        }
+        fixed (ushort* a = weights, b = other)
+        {
+            var info = new GgufTensorInfo("weight", 2, [cols, rows], DType.BFloat16, 0);
+            var firstWeight = new Qwen4ExpTensorRef("first", info, (byte*)a);
+            var secondWeight = new Qwen4ExpTensorRef("second", info, (byte*)b);
+            using var scratch = new Qwen4VulkanProjectionScratch(gpu);
+            using var first = new Qwen4VulkanProjection(gpu, firstWeight, scratch);
+            using var second = new Qwen4VulkanProjection(gpu, secondWeight, scratch);
+            float[] actual = new float[rows], secondActual = new float[rows];
+            first.Project(input.AsSpan(0, cols), actual);
+            Match(Reference(weights, input.AsSpan(0, cols)), actual);
+            Assert.True(first.TryProjectPair(second, input.AsSpan(0, cols), actual, secondActual));
+            Match(Reference(weights, input.AsSpan(0, cols)), actual);
+            Match(Reference(other, input.AsSpan(0, cols)), secondActual);
+            float[] batch = new float[3 * rows];
+            Assert.True(first.TryProjectBatch(input, batch, 3));
+            for (int t = 0; t < 3; t++)
+                Match(Reference(weights, input.AsSpan(t * cols, cols)), batch.AsSpan(t * rows, rows).ToArray());
+            using var mixers = new Qwen4VulkanMixers(gpu, 1024 * 1024);
+            Array.Clear(batch);
+            Assert.True(mixers.TryProjectBatch(firstWeight, input, batch, 3, cols, rows));
+            for (int t = 0; t < 3; t++)
+                Match(Reference(weights, input.AsSpan(t * cols, cols)), batch.AsSpan(t * rows, rows).ToArray());
+            first.Reload(secondWeight);
+            first.Project(input.AsSpan(0, cols), actual);
+            Match(Reference(other, input.AsSpan(0, cols)), actual);
+        }
+        Assert.True(Qwen4VulkanExperts.Supports(DType.BFloat16));
+    }
+
     [Fact]
     public void PairedStagingReadsBothOddLengthRegions()
     {

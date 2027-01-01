@@ -54,7 +54,7 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         get { lock (_gate) return (_hits, _misses, _evictions, _uploadedWeightBytes, _entries.Count); }
     }
 
-    internal static bool Supports(DType type) => type is DType.Float32 or DType.Float16 or DType.Q8_0
+    internal static bool Supports(DType type) => type is DType.Float32 or DType.Float16 or DType.BFloat16 or DType.Q8_0
         or DType.Q4_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K;
 
     internal static Qwen4ExpTensorRef Slice(Qwen4ExpTensorRef tensor, int expert, int row, int rows)
