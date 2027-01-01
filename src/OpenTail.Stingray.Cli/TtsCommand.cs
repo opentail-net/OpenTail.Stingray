@@ -260,7 +260,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "parler" => ParlerFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ParlerSearch), s.TokenizerPath, backend: gpuBackend),
                 "qwentts" => QwenTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(QwenTtsSearch)),
                 "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch), s.TokenizerPath),
-                "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu),
+                "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "mms" => MmsTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MmsTtsSearch)),
                 "xtts" => XttsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(XttsSearch)),
                 // OmniVoice is a checkpoint folder (model.safetensors, audio_tokenizer/, tokenizer.json), so -m names the folder.

@@ -27,8 +27,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 | | Tokens per second | Whole clip, seconds of work per second of speech |
 |---|---|---|
 | llama.cpp, processor, 8 threads | 19.3 to 19.6 | - |
-| Ours, processor | 17.2 to 17.4 | 4.85 to 4.95 |
-| Ours, integrated graphics (what we choose by default) | 15.4 to 15.5 | 5.42 to 5.50 |
+| Ours, processor (our default since 2027-01-01) | 17.2 to 17.4 | 4.85 to 4.95 |
+| Ours, integrated graphics (`--backend vulkan`) | 15.4 to 15.5 | 5.42 to 5.50 |
 
 ## What the gaps show
 
@@ -36,7 +36,7 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
   CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
   7 s of loading, 11.2 to 12.7 s in all. From any other folder our own code runs: 0.6 s of loading, 5.9 to 6.6 s in all (CrispASR 8.0 to 9.9 s). The table has our own code.
-- **Orpheus, choice of device.** On this computer the processor is about 12% faster than the integrated graphics that we choose by default.
+- **Orpheus, choice of device (done, 2027-01-01).** On this computer the processor is about 12% faster than the integrated graphics, which we used to choose by default. Now the processor is the default when the graphics chip shares its memory; `auto` and `--backend cpu` give the same file.
 - **Orpheus, llama.cpp is about 12% faster on the processor.** Rearranging the weights when loading is not the reason: without it (`--no-repack`) llama.cpp is as fast (18.9 and 20.0 tokens/s, with it 18.3 and 19.5). Our own
   rearranged route (`STINGRAY_CPU_DECODE_VIA_GEMM=1`) gives 17.1 and 17.4 with 8 threads, our default 17.4 and 17.9. With 4 threads llama.cpp keeps its speed (17.5 to 20.0) and we fall to 15.3, so its sums cost less for each thread.
   It scales the inputs in blocks of 256, we in blocks of 32, which is more exact. Whether that explains all of the difference has not been measured.

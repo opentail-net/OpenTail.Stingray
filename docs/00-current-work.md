@@ -11,6 +11,8 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done: ours faster on 10, level on Higgs, behind on Bark Small and Orpheus.
 > [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
+> **Five popular speech models (owner, 2027-01-01, active: "I want the new models to be added more at this stage. Do that first."):** Chatterbox (the original), Nemotron 3 Diarization, Supertonic 3, Cohere Transcribe 2, ZONOS3 Mini. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
+
 ## Focus (2026-12-22)
 
 New here, or picking the work up again: read the [handover of 2026-12-23](2026-12-23-handover.md) first.
