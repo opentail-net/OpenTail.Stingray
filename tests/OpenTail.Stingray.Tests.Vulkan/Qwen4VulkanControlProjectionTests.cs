@@ -30,6 +30,14 @@ public sealed class Qwen4VulkanControlProjectionTests
             var w2 = new Qwen4ExpTensorRef("second", info, (byte*)b);
             var smaller = new Qwen4ExpTensorRef("smaller", info with { Dimensions = [cols, 4] }, (byte*)b);
             float[] small = new float[tokens * 4], smallReference = new float[tokens * 4], reference = new float[tokens * rows];
+            float[] one = new float[rows], smallOne = new float[4];
+            Assert.True(ple.ProjectPair(w1, smaller, inputs.AsSpan(0, cols), one, smallOne));
+            Assert.True(ple.Project(w1, inputs.AsSpan(0, cols), logits));
+            for (int i = 0; i < rows; i++) Assert.InRange(Math.Abs(one[i] - logits[i]), 0, 0.0002f);
+            float[] smallSingle = new float[4];
+            Assert.True(ple.Project(smaller, inputs.AsSpan(0, cols), smallSingle));
+            for (int i = 0; i < 4; i++) Assert.InRange(Math.Abs(smallOne[i] - smallSingle[i]), 0, 0.0002f);
+            Assert.False(ple.ProjectPair(w1, w2, inputs.AsSpan(0, cols), one, logits));
             Assert.True(ple.ProjectPairBatch(w1, smaller, inputs, result, small, tokens, cols, rows, 4));
             Assert.True(ple.ProjectBatch(w1, inputs, reference, tokens, cols, rows));
             Assert.True(ple.ProjectBatch(smaller, inputs, smallReference, tokens, cols, 4));

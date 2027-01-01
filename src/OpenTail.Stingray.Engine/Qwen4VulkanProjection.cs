@@ -180,6 +180,34 @@ internal sealed unsafe class Qwen4VulkanProjection : IDisposable
         weight.DType == _dtype && weight.Info.Dimensions.Length == 2
         && weight.Info.Dimensions[0] == _cols && weight.Info.Dimensions[1] == _rows;
 
+    /// <summary>Projects one input into different-sized outputs using shared scratch.</summary>
+    internal bool TryProjectPairDifferentRows(Qwen4VulkanProjection other, ReadOnlySpan<float> input,
+        Span<float> first, Span<float> second)
+    {
+        if (_scratch is null || !ReferenceEquals(_scratch, other._scratch) || _cols != other._cols || _rows == other._rows)
+            return false;
+        if (input.Length != _cols || first.Length != _rows || second.Length != other._rows)
+            throw new ArgumentException("Projection shape mismatch.");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(other._disposed, other);
+            _scratch.EnsureAlive();
+            UploadInput(input);
+            _gpu.BeginRecord();
+            try
+            {
+                _gpu.MatMul(_output, _weight, _input, _dtype);
+                _gpu.MatMul(other._output, other._weight, _input, other._dtype);
+                _gpu.RecordComputeToTransferBarrier();
+            }
+            finally { _gpu.EndRecordAndSubmit(); }
+            _gpu.Download(_output, first);
+            _gpu.Download(other._output, second);
+            return true;
+        }
+    }
+
     /// <summary>Replaces an idle projection's weights without reallocating its device buffer.</summary>
     internal void Reload(Qwen4ExpTensorRef weight)
     {

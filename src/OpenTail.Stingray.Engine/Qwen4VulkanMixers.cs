@@ -297,6 +297,24 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         }
     }
 
+    public bool TryProjectPair(Qwen4ExpTensorRef first, Qwen4ExpTensorRef second, ReadOnlySpan<float> input,
+        Span<float> firstOutput, Span<float> secondOutput)
+    {
+        if (_scratch is null || first.Info.Dimensions.Length != 2 || second.Info.Dimensions.Length != 2
+            || first.Info.Dimensions[0] != input.Length || second.Info.Dimensions[0] != input.Length
+            || first.Info.Dimensions[1] != firstOutput.Length || second.Info.Dimensions[1] != secondOutput.Length
+            || firstOutput.Length == secondOutput.Length || !Qwen4VulkanExperts.Supports(first.DType)
+            || !Qwen4VulkanExperts.Supports(second.DType) || first.Info.ByteSize > int.MaxValue
+            || second.Info.ByteSize > int.MaxValue || first.Info.ByteSize > capacityBytes - second.Info.ByteSize) return false;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var a = GetOrCreate(first, input.Length, firstOutput.Length);
+            var b = GetOrCreate(second, input.Length, secondOutput.Length);
+            return a.TryProjectPairDifferentRows(b, input, firstOutput, secondOutput);
+        }
+    }
+
     /// <summary>Runs the shared expert's three projections and activation without intermediate host transfers.</summary>
     public bool TryShared(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down,
         ReadOnlySpan<float> input, Span<float> output)

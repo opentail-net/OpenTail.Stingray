@@ -608,11 +608,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
 
         // key = ple_key * emb [hcDim]
         Span<float> key = stackalloc float[_hcDim];
-        if (_vulkanPle?.Project(layer.PleKey!.Value, pleEmb, key) != true) MatVec(layer.PleKey!.Value, pleEmb, key);
-
         // value = ple_value * emb [embedDim]
         Span<float> val = stackalloc float[_embedDim];
-        if (_vulkanPle?.Project(layer.PleValue!.Value, pleEmb, val) != true) MatVec(layer.PleValue!.Value, pleEmb, val);
+        if (_vulkanPle?.ProjectPair(layer.PleKey!.Value, layer.PleValue!.Value, pleEmb, key, val) != true)
+        {
+            if (_vulkanPle?.Project(layer.PleKey!.Value, pleEmb, key) != true) MatVec(layer.PleKey!.Value, pleEmb, key);
+            if (_vulkanPle?.Project(layer.PleValue!.Value, pleEmb, val) != true) MatVec(layer.PleValue!.Value, pleEmb, val);
+        }
 
         ApplyPle(il, position, layer, pleEmb, key, val);
     }
