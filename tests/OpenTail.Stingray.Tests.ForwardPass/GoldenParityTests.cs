@@ -197,6 +197,13 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void RingMini2_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bailingmoe2.golden.json");
 
     /// <summary>
+    /// Named entry for MiniCPM3 4B (minicpm3, F16, 8.2 GB) against llama-server at 3a4d304: latent attention, scales on embeddings, residuals and
+    /// logits. Teacher-forced, all 96 tokens exact.
+    /// </summary>
+    [Fact]
+    public void MiniCpm3_F16_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("minicpm3.golden.json");
+
+    /// <summary>
     /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
     /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
     /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.

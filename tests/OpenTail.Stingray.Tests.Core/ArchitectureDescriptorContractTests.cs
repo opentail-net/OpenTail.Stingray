@@ -142,6 +142,7 @@ public sealed class ArchitectureDescriptorContractTests
             "spark2_5", // admitted 2027-01-01, CPU text generation, Spark-X2.6 4B Q4_K_M (see STATUS.md)
             "refact", // admitted 2027-01-01, CPU text generation, Refact 1.6B Q8_0 (see STATUS.md)
             "bailingmoe2", // admitted 2027-01-01, CPU text generation, Ring-mini 2.0 Q8_0 (see STATUS.md)
+            "minicpm3", // admitted 2027-01-01, CPU text generation, MiniCPM3 4B F16 and Q4_K_M (see STATUS.md)
         };
         var actual = ArchitectureRegistry.All
             .Where(d => d.Status == AdmissionStatus.Admitted)

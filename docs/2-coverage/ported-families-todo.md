@@ -177,11 +177,8 @@ Gaps found against these rules (re-checked 2026-11-24). These are work, so they 
 
 ### 8. MiniCPM3 (`minicpm3`)
 
-- Status: NotAdmitted (rule 14). Ported from `minicpm3.cpp` (36d818e16): MLA attention on the DeepSeek-2 CPU path, the MiniCPM scales (Granite miniCpm semantics), NEOX RoPE.
-- Checkpoint: `openbmb/MiniCPM3-4B-GGUF` @ `816dc79b35f9`. F16 (local at `E:\_models\minicpm3-4b-f16`, SHA-256 verified) and Q4_K_M (`E:\_models\minicpm3-4b`).
-- Evidence (2026-11-28): F16 short case Exact 16 of 16 (the MLA path, RoPE, scales and value width are right). F16 long case 31 of 32 NearTie, the one mismatch a float-level tie (reference margin 0.001 logits). Q4_K_M short case 15 of 16 NearTie (K-quant numerics, gap 0.06 against a 0.12 margin).
-- Missing for admission: the owner's near-tie decision (the long F16 tie blocks an Exact-only standard).
-- Plan: wave plan item 5.
+- Done: admitted 2027-01-01 for text on the processor. Evidence in [STATUS](../STATUS.md).
+- Open, a gain in speed and memory, not started: **keep the latent vector in the cache instead of every head's keys and values.** MiniCPM3 stores 7,680 numbers for each token and layer; the latent vector with the rotated key is 288, about 27 times less. Attention is 37% of a word's time after 823 tokens (40 of 109 ms) because 1.6 GB of cache is read for each word. Each head's query would be multiplied by the key matrix once, and the latent vectors scored directly. An estimate from the sizes, not a measurement: most of the 40 ms. The same would serve DeepSeek-V2 and the latent layers of Ling 3.0. The result is equal in mathematics but not bit for bit, so it needs the perplexity check.
 
 ### 9. Ring 2.0 (`bailingmoe2`)
 
