@@ -4,21 +4,17 @@ namespace OpenTail.Stingray.Audio.Whisper;
 /// <summary>
 /// Real decoder weights pulled from a <see cref="WhisperGgmlModel"/>, using whisper.cpp's tensor
 /// naming scheme (examples/whisper.cpp/src/whisper-arch.h, ASR_SYSTEM_DECODER / ASR_SYSTEM_CROSS).
-/// The LM head is tied to <see cref="TokenEmbeddingWeight"/> (no separate output projection tensor),
+/// The LM head is tied to <see cref="TokenEmbedding"/> (no separate output projection tensor),
 /// matching the original OpenAI Whisper decoder.
 ///
 /// <para>The big per-layer self/cross-attention and MLP matrices, and the tied LM head, are
 /// wrapped as <see cref="WhisperLinearWeight"/> (real hardware F16C kernel when available -- see
-/// its own doc comment and docs/audio-review-progress.md's ggml/F16C investigation).
-/// <see cref="TokenEmbeddingWeight"/> keeps its plain float32 form too (needed for direct
-/// index-based embedding lookup by token id) alongside the <see cref="TokenEmbeddingWeightLinear"/>
-/// wrapper used for the tied LM head's output projection.</para>
+/// its own doc comment and docs/audio-review-progress.md's ggml/F16C investigation).</para>
 /// </summary>
 public sealed class WhisperDecoderWeights
 {
     public float[] PositionalEmbedding { get; }   // learned, [TextCtx, dModel]
-    public float[] TokenEmbeddingWeight { get; }  // [vocab, dModel] — used for embed lookup by index
-    public WhisperLinearWeight TokenEmbeddingWeightLinear { get; } // same tensor, used for the tied LM head matmul
+    public WhisperLinearWeight TokenEmbedding { get; }   // [vocab, dModel]: a row of it is a token's embedding, and the whole is the tied LM head
     public float[] LnWeight { get; }
     public float[] LnBias { get; }
     public WhisperDecoderLayerWeights[] Layers { get; }
@@ -26,13 +22,11 @@ public sealed class WhisperDecoderWeights
     public WhisperDecoderWeights(WhisperGgmlModel model)
     {
         PositionalEmbedding = model.GetTensor("decoder.positional_embedding");
-        TokenEmbeddingWeight = model.GetTensor("decoder.token_embedding.weight");
         LnWeight = model.GetTensor("decoder.ln.weight");
         LnBias = model.GetTensor("decoder.ln.bias");
 
         int dModel = LnBias.Length;
-        int vocabSize = TokenEmbeddingWeight.Length / dModel;
-        TokenEmbeddingWeightLinear = WhisperLinearWeight.FromTensor(model, "decoder.token_embedding.weight", vocabSize, dModel);
+        TokenEmbedding = WhisperLinearWeight.FromTensor(model, "decoder.token_embedding.weight", model.VocabSize, dModel);
 
         Layers = new WhisperDecoderLayerWeights[model.TextLayer];
         for (int i = 0; i < Layers.Length; i++)

@@ -37,9 +37,17 @@ public sealed class WhisperLinearWeight
     /// </summary>
     public static WhisperLinearWeight FromTensor(Whisper.WhisperGgmlModel model, string name, int outDim, int inDim)
     {
-        if (F16CNative.IsAvailable && model.TryGetTensorRawF16(name, out var f16Bits))
-            return new WhisperLinearWeight(f16Bits, null, outDim, inDim);
-        return new WhisperLinearWeight(null, model.GetTensor(name), outDim, inDim);
+        bool halves = model.TryGetTensorRawF16(name, out var f16Bits) && F16CNative.IsAvailable;
+        float[]? f32 = halves ? null : model.GetTensor(name);
+        if ((f32?.Length ?? f16Bits.Length) != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{name}' does not have {outDim} x {inDim} values.");
+        return new WhisperLinearWeight(halves ? f16Bits : null, f32, outDim, inDim);
+    }
+
+    /// <summary>One row as floats, such as the embedding of one token.</summary>
+    public void Row(int row, Span<float> values)
+    {
+        if (_f32 is not null) _f32.AsSpan(row * _inDim, _inDim).CopyTo(values);
+        else TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<short, Half>(_f16Bits.AsSpan(row * _inDim, _inDim)), values);
     }
 
     /// <summary>

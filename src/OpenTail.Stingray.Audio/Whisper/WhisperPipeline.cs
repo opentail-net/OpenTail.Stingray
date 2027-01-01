@@ -173,6 +173,7 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
         int totalSamples = samples.Length;
         var allSegments = new List<SpeechSegment>();
         var fullTextBuilder = new StringBuilder();
+        var cache = new WhisperKvCache(_config.TextLayer, _config.TextCtx, _config.TextState);   // one for all windows
 
         // If VAD is enabled, detect speech boundaries first
         if (request.UseVad)
@@ -191,12 +192,12 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
                 int endIdx = Math.Min(totalSamples, chunk.EndSample);
                 if (endIdx <= startIdx) continue;
 
-                ProcessSpan(samples.AsSpan(startIdx, endIdx - startIdx), TimeSpan.FromSeconds(chunk.StartSeconds), request, allSegments, fullTextBuilder);
+                ProcessSpan(samples.AsSpan(startIdx, endIdx - startIdx), TimeSpan.FromSeconds(chunk.StartSeconds), request, cache, allSegments, fullTextBuilder);
             }
         }
         else
         {
-            ProcessSpan(samples, TimeSpan.Zero, request, allSegments, fullTextBuilder);
+            ProcessSpan(samples, TimeSpan.Zero, request, cache, allSegments, fullTextBuilder);
         }
 
         return new SpeechToTextResult(
@@ -220,28 +221,27 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
     /// Windows of 30 seconds. With timestamps, the next window starts where the last whole sentence of this one ended, so that no sentence is cut at an edge;
     /// without them there is nothing to go by and it starts 30 seconds later. As whisper.cpp's <c>whisper_full</c>.
     /// </summary>
-    private void ProcessSpan(ReadOnlySpan<float> samples, TimeSpan start, SpeechToTextRequest request, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
+    private void ProcessSpan(ReadOnlySpan<float> samples, TimeSpan start, SpeechToTextRequest request, WhisperKvCache cache, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
     {
         for (int offset = 0; offset == 0 || samples.Length - offset > ShortestSamples;)
         {
             var window = samples.Slice(offset, Math.Min(ChunkSamples, samples.Length - offset));
-            offset += ProcessWindow(window, start + TimeSpan.FromSeconds((double)offset / SampleRate), request, allSegments, fullTextBuilder);
+            offset += ProcessWindow(window, start + TimeSpan.FromSeconds((double)offset / SampleRate), request, cache, allSegments, fullTextBuilder);
+            SpentMemory.Release();
         }
     }
 
     /// <summary>Writes down one window and returns how many of its samples are done.</summary>
-    private int ProcessWindow(ReadOnlySpan<float> window, TimeSpan start, SpeechToTextRequest request, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
+    private int ProcessWindow(ReadOnlySpan<float> window, TimeSpan start, SpeechToTextRequest request, WhisperKvCache cache, List<SpeechSegment> allSegments, StringBuilder fullTextBuilder)
     {
         float[] mel = _melExtractor.ExtractMel(window, padTo30Seconds: true);
         float[] audioFeatures = _encoder.Forward(mel, mel.Length / _config.NumMels);
         int audioFrames = audioFeatures.Length / _config.AudioState;
 
         int[] prompt = _tokenizer.BuildInitialPrompt(request.Language, request.Task, request.EnableTimestamps);
-        var cache = new WhisperKvCache(_config.TextLayer, _config.TextCtx, _config.TextState);
         _decoder.PrimeCrossAttention(cache, audioFeatures, audioFrames);
-        for (int i = 0; i < prompt.Length - 1; i++)
-            _decoder.ForwardStep(prompt[i], i, cache, audioFeatures, audioFrames);
-        float[] first = _decoder.ForwardStep(prompt[^1], prompt.Length - 1, cache, audioFeatures, audioFrames);
+        var first = new float[_config.VocabSize];
+        for (int i = 0; i < prompt.Length; i++) _decoder.ForwardStep(prompt[i], i, cache, audioFeatures, audioFrames, first);
         float noSpeech = _tokenizer.NoSpeechToken < first.Length ? MathF.Exp(LogProb(first, _tokenizer.NoSpeechToken)) : 0f;
 
         // A window whose words are unlikely, or repeat themselves, is tried again at a higher temperature; the sound is not read again.
@@ -298,7 +298,7 @@ public sealed class WhisperPipeline : ISpeechToTextPipeline
             }
             ended = token == WhisperTokenizer.EndOfText || (kept > 0 && reached * TimestampSamples + ShortestSamples >= windowSamples);
             if (ended || tokens.Count == maxTokens) break;
-            logits = _decoder.ForwardStep(token, position + tokens.Count - 1, cache, audioFeatures, audioFrames);
+            logits = _decoder.ForwardStep(token, position + tokens.Count - 1, cache, audioFeatures, audioFrames, logits);
         }
 
         bool whole = !timestamps || kept == 0;

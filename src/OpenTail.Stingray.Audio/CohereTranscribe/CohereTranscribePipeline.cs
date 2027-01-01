@@ -135,6 +135,7 @@ public sealed class CohereTranscribePipeline : ISpeechToTextPipeline
                 });
             }
             if (chunks.Count > 1) request.Progress?.Invoke(i + 1, chunks.Count);
+            SpentMemory.Release();
         }
 
         return new SpeechToTextResult(string.Join(' ', texts), language, duration, segments);

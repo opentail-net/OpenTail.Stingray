@@ -123,6 +123,9 @@ internal sealed class CohereTranscribeWeights
     public required float[] DecoderNorm { get; init; }
     public required CohereAlignmentWeights Alignment { get; init; }
 
+    /// <summary>How the matrices are kept: <c>1</c> for 8 bits, <c>16</c> and <c>0</c> as in <see cref="DenseMatrix.PrecisionFrom"/>; unset, the 16 bits of the file.</summary>
+    internal const string PrecisionEnvironmentVariable = "STINGRAY_COHERE_Q8";
+
     /// <summary>Opens <c>model.safetensors</c> in <paramref name="folder"/>, checks each shape against <c>config.json</c> and copies the tensors in.</summary>
     public static CohereTranscribeWeights Load(string folder)
     {
@@ -230,6 +233,8 @@ internal sealed class CohereTranscribeWeights
         {
             long have = Elements(name);
             if (have != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{name}' has {have} values instead of {outDim} x {inDim}.");
+            var precision = DenseMatrix.PrecisionFrom(PrecisionEnvironmentVariable, DensePrecision.NativeBf16);
+            if (precision != DensePrecision.NativeBf16) return DenseMatrix.Create(source.ReadF32(name), outDim, inDim, precision);
             return source.GetDtype(name) == "BF16"
                 ? DenseMatrix.FromStored(source.ReadRaw(name, out _), DType.BFloat16, outDim, inDim)
                 : DenseMatrix.Create(source.ReadF32(name), outDim, inDim, DensePrecision.NativeBf16);

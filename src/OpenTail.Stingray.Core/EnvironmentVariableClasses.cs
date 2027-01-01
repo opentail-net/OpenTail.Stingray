@@ -17,6 +17,7 @@ public static class EnvironmentVariableClasses
     {
         ["STINGRAY_AUDIOCRAFT_Q8"] = "expert",
         ["STINGRAY_AUDIOGEN_DIR"] = "stable",
+        ["STINGRAY_COHERE_Q8"] = "expert",
         ["STINGRAY_MUSICGEN_DIR"] = "stable",
         ["STINGRAY_VIDEO_MODEL"] = "stable",
         ["STINGRAY_VIDEO_TEXT_ENCODER_DIR"] = "stable",

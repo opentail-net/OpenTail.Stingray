@@ -247,8 +247,6 @@ public sealed class WhisperGgmlModel
         Parallel.For(0, tensors.Length, i =>
         {
             var info = tensors[i];
-            var bytes = gguf.GetTensorData(info);
-
             // GgufModel reports shape in reversed/displayed (GGUF) order; WhisperGgmlTensor's
             // Shape field is only used for byte-layout bookkeeping elsewhere, not indexed by
             // dimension order, so storing it as-is here is consistent with WhisperGgmlModel's
@@ -259,11 +257,11 @@ public sealed class WhisperGgmlModel
             // F16 stays as it is stored (see TryGetTensorRawF16); GGUF's halves are the same IEEE754 bits.
             if (info.DType == DType.Float16)
             {
-                loaded[i] = new WhisperGgmlTensor(shape, null, MemoryMarshal.Cast<byte, short>(bytes[..checked((int)(info.ElementCount * 2))]).ToArray());
+                loaded[i] = new WhisperGgmlTensor(shape, null, gguf.ReadTensor<short>(info));
                 return;
             }
             var data = new float[info.ElementCount];
-            Dequantize.ToFloat32(bytes, data, info.DType, info.ElementCount);
+            Dequantize.ToFloat32(gguf.GetTensorData(info), data, info.DType, info.ElementCount);
             loaded[i] = new WhisperGgmlTensor(shape, data, null);
         });
         for (int i = 0; i < tensors.Length; i++) model._tensors[tensors[i].Name] = loaded[i];

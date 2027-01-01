@@ -222,6 +222,18 @@ public sealed unsafe class GgufModel : IDisposable, IModelTensorSource
     }
 
     /// <summary>
+    /// A copy of a tensor, read from the file and not through the mapping: pages of the mapping count as this program's memory, beside the copy, for as long as the file is open.
+    /// </summary>
+    public T[] ReadTensor<T>(GgufTensorInfo tensor) where T : unmanaged
+    {
+        ResolveTensorRange(tensor, out _, out long offset, out long bytes);
+        var values = GC.AllocateUninitializedArray<T>(checked((int)(bytes / sizeof(T))));
+        using var file = FileParts.Open(_shardPaths[tensor.ShardIndex]);
+        FileParts.Fill(file.SafeFileHandle, offset, values);
+        return values;
+    }
+
+    /// <summary>
     /// Copies tensor data from the memory-mapped file into the destination buffer.
     /// </summary>
     public void LoadTensor(GgufTensorInfo tensor, Span<byte> destination)

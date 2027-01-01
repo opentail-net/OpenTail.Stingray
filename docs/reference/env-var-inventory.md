@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **459** names** (added `STINGRAY_TTS_NEUTTS_MINI`, `STINGRAY_TTS_NEUTTS_MINI_AUX`, `STINGRAY_TTS_KALE` and `STINGRAY_TTS_KALE_AUX`, the files of NeuTTS Mini 1 and Kale TTS 1 Base; all stable).
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **460** names** (added `STINGRAY_COHERE_Q8` (expert): the precision of Cohere Transcribe's matrices.)
+
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` then contained **459** names** (added `STINGRAY_TTS_NEUTTS_MINI`, `STINGRAY_TTS_NEUTTS_MINI_AUX`, `STINGRAY_TTS_KALE` and `STINGRAY_TTS_KALE_AUX`, the files of NeuTTS Mini 1 and Kale TTS 1 Base; all stable).
 
 **Reconciled 2027-01-01 — `KthennEnvironmentVariables.All` then contains **455** names** (added `STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT`, an experiment of Qwen4 on Vulkan, and `STINGRAY_TTS_MAYA1`, `STINGRAY_TTS_MAYA1_AUX`, `STINGRAY_TTS_KITTEN` and `STINGRAY_TTS_KITTEN_AUX`, the files of Maya1 and Kitten TTS Mini, and `STINGRAY_SMART_TURN_PATH`, the model that hears whether a speaker has finished; all stable).
 
@@ -228,6 +230,7 @@ dynamically composed names.
 | Variable | Class | Notes |
 |---|---|---|
 | `STINGRAY_ASR_PROFILE` | diagnostic | `=1` prints the prefill and decode wall time (and the raw decoded text) of the VibeVoice ASR generator to stdout. |
+| `STINGRAY_COHERE_Q8` | expert | Precision of the matrices of Cohere Transcribe: unset is the 16 bits of its file, `1` is Q8_0, `0` float32. On an 11-minute meeting Q8_0 takes 1.2 GB instead of 1.5 and a tenth less time, with as many words right; on the makers' 28 clips one text differs (by a comma) and 7 of 953 word times, by up to 0.17 s ([results](../4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md)). |
 | `STINGRAY_KREA2_BATCH` | expert | `=2` to `=4` (clamped to 1 to 4, default 1): draw that many Krea-2 blocks in one Vulkan submission. Measured as an opt-in only (provisional, 2026-12-31): 124.1 s to 117.2 s at 512 with identical pixels, and no gain at 1024. |
 | `STINGRAY_LAYER_DUMP_DIR` | diagnostic | Directory to which the Gemma prefill path writes raw float32 tensors named after llama.cpp graph tensors (`inp_scaled`, `attn_out-N`, `l_out-N`, `result_norm`, `result_output`, layer-0 detail), for cross-engine comparison. Off by default; reads computed values only. |
 | `STINGRAY_PROFILE_KREA2` | diagnostic | Diagnostic (`=1`): wall-clock stages of a Krea-2 picture on stderr, loads included. No prompt or image data is logged. |

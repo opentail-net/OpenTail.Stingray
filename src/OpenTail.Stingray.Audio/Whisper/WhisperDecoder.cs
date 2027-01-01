@@ -42,7 +42,8 @@ public sealed class WhisperDecoder
         if (_weights is null) return;
 
         int frames = Math.Min(audioFrames, 1500);
-        var cross = new HeadKvCache[_nLayers];
+        // The next window of a recording takes the place of the one before: for large-v3 this is half a gigabyte.
+        var cross = cache.Cross is { } before && cache.CrossFrames == frames ? before : Enumerable.Range(0, _nLayers).Select(_ => new HeadKvCache(_nHeads, _dModel / _nHeads, frames)).ToArray();
         var keys = new float[frames * _dModel];
         var values = new float[frames * _dModel];
 
@@ -51,7 +52,7 @@ public sealed class WhisperDecoder
             var lw = _weights.Layers[l];
             LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossKeyWeight, null, _dModel, keys);
             LinearReal(encoderOutput[..(frames * _dModel)], frames, lw.CrossValueWeight, lw.CrossValueBias, _dModel, values);
-            cross[l] = new HeadKvCache(_nHeads, _dModel / _nHeads, frames);
+            cross[l].Truncate(0);
             for (int t = 0; t < frames; t++) cross[l].Append(keys.AsSpan(t * _dModel, _dModel), values.AsSpan(t * _dModel, _dModel));
         }
 
@@ -60,19 +61,20 @@ public sealed class WhisperDecoder
 
     /// <summary>
     /// Performs one fast $O(1)$ forward step for a single token using cached KV states.
-    /// Returns logits [vocabSize] for the next token prediction.
+    /// Returns logits [vocabSize] for the next token prediction, in <paramref name="logits"/> when it is given.
     /// </summary>
     public float[] ForwardStep(
         int tokenId,
         int position,
         WhisperKvCache cache,
         ReadOnlySpan<float> audioEncoderOutput,
-        int audioFrames)
+        int audioFrames,
+        float[]? logits = null)
     {
         if (position >= _config.TextCtx) position = _config.TextCtx - 1;
 
         if (_weights != null)
-            return ForwardStepReal(tokenId, position, cache, _weights);
+            return ForwardStepReal(tokenId, position, cache, _weights, logits ?? new float[_vocabSize]);
 
         // 1. Single Token Embedding + Positional Embedding
         Span<float> x = stackalloc float[_dModel];
@@ -116,7 +118,7 @@ public sealed class WhisperDecoder
         LayerNorm(x, lastHidden, _config.LayerNormEps);
 
         // 4. Linear projection to vocab logits
-        float[] logits = new float[_vocabSize];
+        logits ??= new float[_vocabSize];
         Parallel.For(0, _vocabSize, v =>
         {
             float logit = 0f;
@@ -131,16 +133,12 @@ public sealed class WhisperDecoder
         return logits;
     }
 
-    private float[] ForwardStepReal(int tokenId, int position, WhisperKvCache cache, WhisperDecoderWeights w)
+    private float[] ForwardStepReal(int tokenId, int position, WhisperKvCache cache, WhisperDecoderWeights w, float[] logits)
     {
         using var writing = SimdKernels.ForWriting();
         Span<float> x = stackalloc float[_dModel];
-        int posOffset = position * _dModel;
-        int tokOffset = tokenId * _dModel;
-        for (int d = 0; d < _dModel; d++)
-        {
-            x[d] = w.TokenEmbeddingWeight[tokOffset + d] + w.PositionalEmbedding[posOffset + d];
-        }
+        w.TokenEmbedding.Row(tokenId, x);
+        TensorPrimitives.Add(x, w.PositionalEmbedding.AsSpan(position * _dModel, _dModel), x);
 
         Span<float> normTemp = stackalloc float[_dModel];
         var q = new float[_dModel];
@@ -184,9 +182,8 @@ public sealed class WhisperDecoder
         Span<float> lastHidden = stackalloc float[_dModel];
         LayerNormAffine(x, w.LnWeight, w.LnBias, lastHidden, _config.LayerNormEps);
 
-        // Tied LM head: logits = lastHidden @ TokenEmbeddingWeight^T (no bias).
-        float[] logits = new float[_vocabSize];
-        LinearReal(lastHidden, 1, w.TokenEmbeddingWeightLinear, null, _vocabSize, logits);
+        // Tied LM head: logits = lastHidden @ TokenEmbedding^T (no bias).
+        LinearReal(lastHidden, 1, w.TokenEmbedding, null, _vocabSize, logits);
         return logits;
     }
 
@@ -287,10 +284,9 @@ public sealed class WhisperDecoder
         float[] x = new float[seqLen * _dModel];
         for (int t = 0; t < seqLen; t++)
         {
-            int tokOffset = tokens[t] * _dModel;
-            int posOffset = t * _dModel;
-            for (int d = 0; d < _dModel; d++)
-                x[t * _dModel + d] = w.TokenEmbeddingWeight[tokOffset + d] + w.PositionalEmbedding[posOffset + d];
+            var row = x.AsSpan(t * _dModel, _dModel);
+            w.TokenEmbedding.Row(tokens[t], row);
+            TensorPrimitives.Add(row, w.PositionalEmbedding.AsSpan(t * _dModel, _dModel), row);
         }
 
         float[] normed = new float[seqLen * _dModel];
@@ -335,7 +331,7 @@ public sealed class WhisperDecoder
         LayerNormAffine(x.AsSpan(lastOff, _dModel), w.LnWeight, w.LnBias, lastHidden, _config.LayerNormEps);
 
         float[] logits = new float[_vocabSize];
-        LinearReal(lastHidden, 1, w.TokenEmbeddingWeightLinear, null, _vocabSize, logits);
+        LinearReal(lastHidden, 1, w.TokenEmbedding, null, _vocabSize, logits);
         return logits;
     }
 

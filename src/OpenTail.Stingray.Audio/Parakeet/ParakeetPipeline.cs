@@ -82,6 +82,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
             foreach (var segment in pieceSegments)
                 segments.Add(segment with { Id = segments.Count, Start = segment.Start + offset, End = segment.End + offset });
             if (pieces.Count > 1) request.Progress?.Invoke(i + 1, pieces.Count);
+            SpentMemory.Release();
         }
 
         return new SpeechToTextResult(

@@ -101,6 +101,7 @@ public sealed partial class VibeVoiceAsrPipeline : ISpeechToTextPipeline
             request.Cancellation.ThrowIfCancellationRequested();
             segments.AddRange(listener.Hear(sound.AsSpan(i * _newSamples)));
             if (pieces > 1) request.Progress?.Invoke(i + 1, pieces);
+            SpentMemory.Release();
         }
         return new SpeechToTextResult(string.Join(' ', segments.Select(segment => segment.Text)), language, TimeSpan.FromSeconds((double)sound.Length / SampleRate), segments);
     }
@@ -131,6 +132,7 @@ public sealed partial class VibeVoiceAsrPipeline : ISpeechToTextPipeline
             if (said.Segments.Count == 0 && said.Text.Length > 0)
                 segments.Add(new SpeechSegment { Id = segments.Count, Start = TimeSpan.FromSeconds(start), End = TimeSpan.FromSeconds(start + seconds), Text = said.Text });
             if (pieces.Count > 1) request.Progress?.Invoke(i + 1, pieces.Count);
+            SpentMemory.Release();
         }
         return texts;
     }

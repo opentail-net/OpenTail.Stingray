@@ -53,7 +53,7 @@ public sealed class WhisperGgufConversionTests : HeavyTestBase
 
         var decoderLegacy = new WhisperDecoderWeights(legacy);
         var decoderGguf = new WhisperDecoderWeights(gguf);
-        AssertExactEqual(decoderLegacy.TokenEmbeddingWeight, decoderGguf.TokenEmbeddingWeight);
+        AssertExactEqualLinear(decoderLegacy.TokenEmbedding, decoderGguf.TokenEmbedding);
         AssertExactEqual(decoderLegacy.PositionalEmbedding, decoderGguf.PositionalEmbedding);
         for (int i = 0; i < decoderLegacy.Layers.Length; i++)
         {

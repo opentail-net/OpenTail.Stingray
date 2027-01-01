@@ -44,6 +44,7 @@ internal static class ParakeetSplitter
                 segments.Add(new() { Id = segments.Count, Start = TimeSpan.FromSeconds((double)start / SampleRate), End = TimeSpan.FromSeconds((double)(start + length) / SampleRate), Text = text, Tokens = tokens });
             }
             if (pieces.Count > 1) request.Progress?.Invoke(i + 1, pieces.Count);
+            SpentMemory.Release();
         }
         return new(all.ToString(), language, TimeSpan.FromSeconds((double)pcm16k.Length / SampleRate), segments);
     }

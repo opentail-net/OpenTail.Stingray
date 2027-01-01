@@ -42,6 +42,7 @@ public static class KnownEnvironmentVariables
         "STINGRAY_ATTN_WAVE_BUDGET_MB",
         "STINGRAY_AUDIOCRAFT_Q8",
         "STINGRAY_AUDIOGEN_DIR",
+        "STINGRAY_COHERE_Q8",
         "STINGRAY_MUSICGEN_DIR",
         "STINGRAY_VIDEO_MODEL",
         "STINGRAY_VIDEO_TEXT_ENCODER_DIR",

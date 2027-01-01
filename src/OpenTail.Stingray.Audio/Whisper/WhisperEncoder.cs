@@ -19,8 +19,6 @@ public sealed class WhisperEncoder
     private readonly WhisperEncoderWeights? _weights;
 
     // Preallocated inference workspaces (eliminates ~2GB GC churn per transcription)
-    private readonly float[] _workConv1;
-    private readonly float[] _workConv2;
     private readonly float[] _workNormed;
     private readonly float[] _workAttnOut;
     private readonly float[] _workMlpOut;
@@ -42,9 +40,6 @@ public sealed class WhisperEncoder
         _positionalEmbeddings = weights?.PositionalEmbedding ?? GenerateSinusoidalPositionalEmbeddings(config.AudioCtx, _dModel);
 
         int maxFrames = config.AudioCtx;
-        int maxConv1 = maxFrames * 2;
-        _workConv1 = new float[_dModel * maxConv1];
-        _workConv2 = new float[_dModel * maxFrames];
         _workNormed = new float[maxFrames * _dModel];
         _workAttnOut = new float[maxFrames * _dModel];
         _workMlpOut = new float[maxFrames * _dModel];
@@ -67,19 +62,15 @@ public sealed class WhisperEncoder
         // 1. Conv1D Downsampling (2 stages)
         // Stage 1: stride 1
         int conv1Frames = numFrames;
-        Span<float> conv1 = (_dModel * conv1Frames <= _workConv1.Length) ? _workConv1.AsSpan(0, _dModel * conv1Frames) : new float[_dModel * conv1Frames];
-        if (_weights != null)
-            ApplyConv1DReal(mel, numMels, conv1Frames, conv1, stride: 1, _weights.Conv1Weight, _weights.Conv1Bias);
-        else
-            ApplyConv1D(mel, numMels, conv1Frames, conv1, stride: 1);
+        float[] conv1 = _weights != null
+            ? ApplyConv1DReal(mel, numMels, conv1Frames, stride: 1, _weights.Conv1Weight, _weights.Conv1Bias)
+            : ApplyConv1D(mel, numMels, conv1Frames, stride: 1);
 
         // Stage 2: stride 2
         int conv2Frames = (conv1Frames + 1) / 2;
-        Span<float> conv2 = (_dModel * conv2Frames <= _workConv2.Length) ? _workConv2.AsSpan(0, _dModel * conv2Frames) : new float[_dModel * conv2Frames];
-        if (_weights != null)
-            ApplyConv1DReal(conv1, _dModel, conv2Frames, conv2, stride: 2, _weights.Conv2Weight, _weights.Conv2Bias);
-        else
-            ApplyConv1D(conv1, _dModel, conv2Frames, conv2, stride: 2);
+        float[] conv2 = _weights != null
+            ? ApplyConv1DReal(conv1, _dModel, conv2Frames, stride: 2, _weights.Conv2Weight, _weights.Conv2Bias)
+            : ApplyConv1D(conv1, _dModel, conv2Frames, stride: 2);
 
         // 2. Transpose [dModel, conv2Frames] -> [conv2Frames, dModel] and add sinusoidal positional embeddings
         int encFrames = Math.Min(conv2Frames, _config.AudioCtx);
@@ -167,7 +158,7 @@ public sealed class WhisperEncoder
     /// <summary>
     /// Real Conv1D (kernel=3, padding=1) against loaded weights [outCh, inCh, 3] (file storage order, k fastest).
     /// </summary>
-    private void ApplyConv1DReal(ReadOnlySpan<float> input, int inChannels, int outFrames, Span<float> output, int stride, float[] weight, float[] bias)
+    private float[] ApplyConv1DReal(ReadOnlySpan<float> input, int inChannels, int outFrames, int stride, float[] weight, float[] bias)
     {
         int inFrames = input.Length / inChannels;
         float[] result;
@@ -192,7 +183,7 @@ public sealed class WhisperEncoder
         {
             fixed (float* p = result) SimdKernels.GeluInPlace(p, _dModel * outFrames);
         }
-        result.AsSpan(0, _dModel * outFrames).CopyTo(output);
+        return result;
     }
 
     /// <summary>
@@ -254,7 +245,7 @@ public sealed class WhisperEncoder
         }
     }
 
-    private void ApplyConv1D(ReadOnlySpan<float> input, int inChannels, int outFrames, Span<float> output, int stride)
+    private float[] ApplyConv1D(ReadOnlySpan<float> input, int inChannels, int outFrames, int stride)
     {
         float[] inCopy = input.ToArray();
         float[] outCopy = new float[_dModel * outFrames];
@@ -291,7 +282,7 @@ public sealed class WhisperEncoder
             }
         });
 
-        outCopy.CopyTo(output);
+        return outCopy;
     }
 
     private static void ComputeMultiHeadSelfAttention(ReadOnlySpan<float> input, int seqLen, int dModel, int nHeads, Span<float> output)
