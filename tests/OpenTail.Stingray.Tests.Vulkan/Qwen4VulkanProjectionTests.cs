@@ -666,7 +666,7 @@ public sealed class Qwen4VulkanProjectionTests
         try
         {
             var input = Buffer(tokens * width); var pairs = Buffer(tokens * topK * width);
-            var ids = Buffer(tokens); var weights = Buffer(tokens * topK); var output = Buffer(tokens * width);
+            var ids = Buffer(tokens); var weights = Buffer(tokens * topK); var output = Buffer(tokens * width); var unused = Buffer(1);
             float[] w = [0.25f, 0.75f, 0.6f, 0.4f, 0.1f, 0.9f];
             gpu.UploadInto(weights, w);
             float[] all = Enumerable.Range(0, tokens * topK * width).Select(i => i * 0.13f - 2).ToArray();
@@ -676,9 +676,9 @@ public sealed class Qwen4VulkanProjectionTests
                 for (int t = 0; t < tokens; t++) all.AsSpan(indices[t] * width, width).CopyTo(rows.AsSpan(t * width));
                 gpu.UploadInto(input, rows);
                 gpu.UploadInto(ids, System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(indices.AsSpan()));
-                gpu.Qwen4RouteCombine(input, pairs, ids, weights, output, width, tokens, topK, reduce: false);
+                gpu.Qwen4RouteCombine(input, pairs, ids, unused, unused, width, tokens, topK, reduce: false);
             }
-            gpu.Qwen4RouteCombine(pairs, pairs, ids, weights, output, width, tokens, topK, reduce: true);
+            gpu.Qwen4RouteCombine(pairs, pairs, unused, weights, output, width, tokens, topK, reduce: true);
             float[] actual = new float[tokens * width];
             gpu.Download(output, actual);
             for (int t = 0; t < tokens; t++)

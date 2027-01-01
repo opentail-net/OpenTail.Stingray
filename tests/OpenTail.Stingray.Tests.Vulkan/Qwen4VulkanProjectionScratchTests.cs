@@ -8,21 +8,24 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanProjectionScratchTests
 {
-    [Fact]
-    public unsafe void Bf16SharedAndRoutedPrefillMatchReference()
+    [Theory]
+    [InlineData(3)]
+    [InlineData(19)]
+    public unsafe void Bf16SharedAndRoutedPrefillMatchReference(int tokens)
     {
         VulkanBackend? device;
         try { device = new VulkanBackend(); }
         catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
         using var gpu = device;
-        const int cols = 32, hidden = 16, tokens = 3, experts = 2;
+        const int cols = 32, hidden = 16, experts = 2;
         static ushort[] Weights(int length, float phase) => Enumerable.Range(0, length)
             .Select(i => (ushort)(BitConverter.SingleToUInt32Bits(0.1f * MathF.Sin(i * 0.19f + phase)) >> 16)).ToArray();
         ushort[] gate = Weights(experts * hidden * cols, 0.1f), up = Weights(experts * hidden * cols, 1.1f);
         ushort[] down = Weights(experts * cols * hidden, 2.1f);
         float[] input = Enumerable.Range(0, tokens * cols).Select(i => MathF.Cos(i * 0.11f)).ToArray();
-        float[] routeWeights = [0.7f, 0.3f, 0.6f, 0.4f, 0.8f, 0.2f];
-        int[] routeExperts = [0, 1, 1, 0, 0, 1];
+        float[] routeWeights = Enumerable.Range(0, tokens * 2).Select(i => i % 2 == 0 ? 0.7f : 0.3f).ToArray();
+        int[] routeExperts = Enumerable.Range(0, tokens * 2).Select(i => (i / 2 + i % 2) % 2).ToArray();
+        int[] pairOrder = Enumerable.Range(0, tokens * 2).OrderBy(i => routeExperts[i]).ToArray();
         static float[] Project(ushort[] w, int expert, int rows, int columns, ReadOnlySpan<float> x)
         {
             float[] y = new float[rows];
@@ -57,7 +60,7 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.True(mixers.TrySharedBatch(Qwen4VulkanExperts.Slice(gr, 0, 0, hidden),
                 Qwen4VulkanExperts.Slice(ur, 0, 0, hidden), Qwen4VulkanExperts.Slice(dr, 0, 0, cols),
                 input, shared, tokens, cols, hidden, cols));
-            Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, 3, 6], [0, 3, 4, 1, 2, 5],
+            Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,
                 routeWeights, input, routed, tokens, 2, cols, hidden));
             for (int t = 0; t < tokens; t++)
             {
@@ -73,6 +76,68 @@ public sealed class Qwen4VulkanProjectionScratchTests
             }
             Assert.Equal(1, mixers.SharedBatchCalls);
             Assert.Equal(1, mixers.RoutedBatchCalls);
+            Assert.Equal((long)tokens * 9, mixers.BatchProjectedTokenRows);
+        }
+    }
+
+    [Fact]
+    public unsafe void Q8RoutedPartialTilesMatchReference()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 256, hidden = 256, tokens = 19, experts = 2;
+        static byte[] Weights(int elements, float phase)
+        {
+            byte[] data = new byte[elements / 32 * 34];
+            for (int block = 0; block < elements / 32; block++)
+            {
+                int at = block * 34;
+                BitConverter.TryWriteBytes(data.AsSpan(at, 2), BitConverter.HalfToUInt16Bits((Half)0.0005f));
+                for (int i = 0; i < 32; i++)
+                    data[at + 2 + i] = unchecked((byte)(sbyte)(80 * MathF.Sin((block * 32 + i) * 0.017f + phase)));
+            }
+            return data;
+        }
+        static float[] Project(byte[] w, int expert, int rows, int columns, ReadOnlySpan<float> input)
+        {
+            float[] result = new float[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                double sum = 0;
+                int start = (expert * rows + r) * (columns / 32 * 34);
+                for (int c = 0; c < columns; c++)
+                {
+                    int block = start + c / 32 * 34;
+                    float scale = (float)BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(w, block));
+                    sum += scale * (sbyte)w[block + 2 + c % 32] * (double)input[c];
+                }
+                result[r] = (float)sum;
+            }
+            return result;
+        }
+        byte[] gate = Weights(experts * hidden * cols, 0.2f), up = Weights(experts * hidden * cols, 1.2f),
+            down = Weights(experts * cols * hidden, 2.2f);
+        float[] input = Enumerable.Range(0, tokens * cols).Select(i => MathF.Cos(i * 0.13f)).ToArray();
+        float[] output = new float[tokens * cols], weights = Enumerable.Repeat(1f, tokens).ToArray();
+        int[] order = Enumerable.Range(0, tokens).OrderBy(t => t % experts).ToArray();
+        fixed (byte* g = gate, u = up, d = down)
+        {
+            var gi = new GgufTensorInfo("gate", 3, [cols, hidden, experts], DType.Q8_0, 0);
+            var di = new GgufTensorInfo("down", 3, [hidden, cols, experts], DType.Q8_0, 0);
+            using var mixers = new Qwen4VulkanMixers(gpu, 4 * 1024 * 1024);
+            Assert.True(mixers.TryRoutedBatch(new("gate", gi, g), new("up", gi, u), new("down", di, d),
+                0, [0, 1], [0, 10, tokens], order, weights, input, output, tokens, 1, cols, hidden));
+            Assert.Equal((long)tokens * 3, mixers.BatchProjectedTokenRows);
+            for (int t = 0; t < tokens; t++)
+            {
+                var x = input.AsSpan(t * cols, cols);
+                float[] gv = Project(gate, t % experts, hidden, cols, x), uv = Project(up, t % experts, hidden, cols, x);
+                for (int i = 0; i < hidden; i++) gv[i] = gv[i] / (1 + MathF.Exp(-gv[i])) * uv[i];
+                float[] expected = Project(down, t % experts, cols, hidden, gv);
+                for (int i = 0; i < cols; i++) Assert.InRange(Math.Abs(output[t * cols + i] - expected[i]), 0, 0.0002f);
+            }
         }
     }
 

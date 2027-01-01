@@ -2485,10 +2485,12 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
     public void Qwen4RouteCombine(Tensor input, Tensor pairs, Tensor indices, Tensor weights, Tensor output,
         int width, int tokens, int topK, bool reduce)
     {
-        if (width < 1 || tokens < 1 || topK < 1 || pairs.ElementCount < (long)tokens * width
-            || input.ElementCount < (long)tokens * width || indices.ElementCount < tokens
-            || weights.ElementCount < (long)tokens * topK || output.ElementCount < (long)tokens * width
-            || (reduce && pairs.ElementCount < (long)tokens * topK * width))
+        if (width < 1 || tokens < 1 || topK < 1
+            || (reduce
+                ? pairs.ElementCount < (long)tokens * topK * width || weights.ElementCount < (long)tokens * topK
+                    || output.ElementCount < (long)tokens * width
+                : input.ElementCount < (long)tokens * width || indices.ElementCount < tokens
+                    || pairs.ElementCount < (long)tokens * width))
             throw new ArgumentException("Invalid Qwen4 route-combine shape.");
         _qwen4RouteCombinePipeline ??= new ComputePipeline(this, Shaders.Qwen4RouteCombine, 5,
             pushConstantSize: sizeof(Qwen4SelectedGqaParams));
@@ -3126,11 +3128,17 @@ public sealed unsafe class VulkanBackend : IComputeBackend, IImageOpsBackend, IV
         DispatchOrRecord(_siluPipeline, [GetBuffer(x)], (uint)((x.ElementCount + 255) / 256), &p);
     }
 
-    public void SiLuMul(Tensor gate, Tensor up)
+    public void SiLuMul(Tensor gate, Tensor up) => SiLuMul(gate, up, checked((int)gate.ElementCount));
+
+    /// <summary>Applies SiLU multiplication to the active prefix of a reusable workspace.</summary>
+    public void SiLuMul(Tensor gate, Tensor up, int elements)
     {
+        if (elements < 0 || elements > gate.ElementCount || elements > up.ElementCount)
+            throw new ArgumentOutOfRangeException(nameof(elements));
+        if (elements == 0) return;
         _siluMulPipeline ??= new ComputePipeline(this, Shaders.SiLuMul, 2, pushConstantSize: sizeof(CountParams));
-        var p = new CountParams { n = (uint)gate.ElementCount };
-        DispatchOrRecord(_siluMulPipeline, [GetBuffer(gate), GetBuffer(up)], ((uint)gate.ElementCount + 255) / 256, &p);
+        var p = new CountParams { n = (uint)elements };
+        DispatchOrRecord(_siluMulPipeline, [GetBuffer(gate), GetBuffer(up)], ((uint)elements + 255) / 256, &p);
     }
 
     public void GeluTanhMul(Tensor gate, Tensor up)

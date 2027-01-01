@@ -158,8 +158,11 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         weight.DType == DType.BFloat16 ||
         (cols % 256 == 0 && weight.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K);
 
+    internal long BatchProjectedTokenRows { get; private set; }
+
     private void ProjectBatch(Tensor output, Tensor input, Qwen4VulkanProjection weight, int tokens, int cols, int rows)
     {
+        BatchProjectedTokenRows += tokens;
         if (weight.WeightType == DType.BFloat16)
             gpu.SgemmBf16Full(output, input, weight.DeviceWeight, tokens, cols, rows);
         else
@@ -220,12 +223,11 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
                         _routeTileIds[i] = pair;
                         input.AsSpan(pair / topK * cols, cols).CopyTo(batch.HostInput.AsSpan(i * cols, cols));
                     }
-                    batch.HostInput.AsSpan(n * cols).Clear();
-                    gpu.UploadInto(batch.Input, batch.HostInput);
-                    ProjectBatch(batch.Gate, batch.Input, g, BatchWorkspace.Tokens, cols, hidden);
-                    ProjectBatch(batch.Up, batch.Input, u, BatchWorkspace.Tokens, cols, hidden);
-                    gpu.SiLuMul(batch.Gate, batch.Up);
-                    ProjectBatch(batch.Output, batch.Gate, d, BatchWorkspace.Tokens, hidden, cols);
+                    gpu.UploadInto(batch.Input, batch.HostInput.AsSpan(0, n * cols));
+                    ProjectBatch(batch.Gate, batch.Input, g, n, cols, hidden);
+                    ProjectBatch(batch.Up, batch.Input, u, n, cols, hidden);
+                    gpu.SiLuMul(batch.Gate, batch.Up, checked(n * hidden));
+                    ProjectBatch(batch.Output, batch.Gate, d, n, hidden, cols);
                     gpu.UploadInto(_routeIds!, MemoryMarshal.Cast<int, float>(_routeTileIds.AsSpan(0, n)));
                     gpu.Qwen4RouteCombine(batch.Output, _routePairs!, _routeIds!, _routeWeights!, _routeOutput!,
                         cols, n, topK, reduce: false);
@@ -268,13 +270,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             {
                 int count = Math.Min(BatchWorkspace.Tokens, tokens - at);
                 input.AsSpan(at * cols, count * cols).CopyTo(batch.HostInput);
-                if (count < BatchWorkspace.Tokens) batch.HostInput.AsSpan(count * cols).Clear();
-                gpu.UploadInto(batch.Input, batch.HostInput);
-                ProjectBatch(batch.Gate, batch.Input, g, BatchWorkspace.Tokens, cols, hidden);
-                ProjectBatch(batch.Up, batch.Input, u, BatchWorkspace.Tokens, cols, hidden);
-                gpu.SiLuMul(batch.Gate, batch.Up);
-                ProjectBatch(batch.Output, batch.Gate, d, BatchWorkspace.Tokens, hidden, rows);
-                gpu.Download(batch.Output, batch.HostOutput);
+                gpu.UploadInto(batch.Input, batch.HostInput.AsSpan(0, count * cols));
+                ProjectBatch(batch.Gate, batch.Input, g, count, cols, hidden);
+                ProjectBatch(batch.Up, batch.Input, u, count, cols, hidden);
+                gpu.SiLuMul(batch.Gate, batch.Up, checked(count * hidden));
+                ProjectBatch(batch.Output, batch.Gate, d, count, hidden, rows);
+                gpu.Download(batch.Output, batch.HostOutput.AsSpan(0, count * rows));
                 batch.HostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
             }
             SharedBatchCalls++;
