@@ -201,6 +201,15 @@ public sealed class Qwen4VulkanProjectionTests
                     Assert.InRange(Math.Abs(result[r] - expected), 0, 0.0001f);
                 }
             }
+            var stats = cache.CacheStats;
+            Assert.Equal(0L, stats.Hits);
+            Assert.Equal(3L, stats.Misses);
+            Assert.Equal(2L, stats.Evictions);
+            Assert.Equal(3L * a.Length * sizeof(float), stats.UploadedBytes);
+            Assert.Equal((long)a.Length * sizeof(float), stats.ResidentBytes);
+            using var report = new StringWriter();
+            cache.WriteProfile(report);
+            Assert.Contains("misses=3 evictions=2", report.ToString());
             using var tooSmall = new Qwen4VulkanMixers(gpu, 1);
             Assert.False(tooSmall.TryProject(wa, input, result));
         }

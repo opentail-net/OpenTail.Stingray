@@ -5,13 +5,33 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded device cache for Qwen4 single-token projection matrices.</summary>
-internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes, bool shareProjectionScratch = false) : IDisposable
+internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes, bool shareProjectionScratch = false, string profileName = "mixers") : IDisposable
 {
     private readonly Dictionary<(nint Ptr, int Rows, int Cols, DType Type),
         LinkedListNode<((nint, int, int, DType) Key, Qwen4VulkanProjection Projection, long Bytes)>> _entries = [];
     private readonly LinkedList<((nint, int, int, DType) Key, Qwen4VulkanProjection Projection, long Bytes)> _lru = new();
     private readonly Lock _gate = new();
     private long _bytes;
+    private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
+    private static readonly bool ProfileEnabled = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
+    internal (long Hits, long Misses, long Evictions, long UploadedBytes, long ResidentBytes) CacheStats
+    {
+        get { lock (_gate) return (_hits, _misses, _evictions, _uploadedBytes, _bytes); }
+    }
+
+    internal void WriteProfile(TextWriter writer)
+    {
+        lock (_gate) WriteProfileLocked(writer);
+    }
+
+    private void WriteProfileLocked(TextWriter writer)
+    {
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(0, _setupTicks).TotalMilliseconds;
+        writer.WriteLine($"[q4e-vulkan-{profileName}] hits={_hits} misses={_misses} evictions={_evictions} " +
+            $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
+            $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
+            $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");
+    }
     private readonly Qwen4VulkanProjectionScratch? _scratch = shareProjectionScratch ? new(gpu) : null;
     internal int ProjectionWorkspaceCount => _scratch?.WorkspaceCount ?? 0;
     private bool _disposed;
@@ -352,10 +372,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         var key = ((nint)weight.DataPtr, rows, cols, weight.DType);
         if (_entries.TryGetValue(key, out var found))
         {
+            _hits++;
             _lru.Remove(found);
             _lru.AddFirst(found);
             return found.Value.Projection;
         }
+        _misses++;
         long bytes = weight.Info.ByteSize;
         while (_bytes + bytes > capacityBytes && _lru.Last is { } last)
         {
@@ -363,8 +385,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             _lru.RemoveLast();
             _bytes -= last.Value.Bytes;
             last.Value.Projection.Dispose();
+            _evictions++;
         }
+        long started = ProfileEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var projection = new Qwen4VulkanProjection(gpu, weight, _scratch);
+        if (ProfileEnabled) _setupTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+        _uploadedBytes += bytes;
         var entry = _lru.AddFirst((key, projection, bytes));
         _entries.Add(key, entry);
         _bytes += bytes;
@@ -377,6 +403,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         {
             if (_disposed) return;
             _disposed = true;
+            if (ProfileEnabled && _misses > 0) WriteProfileLocked(Console.Error);
             foreach (var entry in _lru) entry.Projection.Dispose();
             _scratch?.Dispose();
             if (_hasProjectionInput) gpu.Free(_projectionInput);

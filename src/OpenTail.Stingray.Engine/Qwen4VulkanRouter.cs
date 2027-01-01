@@ -7,7 +7,7 @@ namespace OpenTail.Stingray.Engine;
 /// <summary>Qwen4 router projection, softmax and top-k selection on Vulkan.</summary>
 internal sealed class Qwen4VulkanRouter(VulkanBackend gpu) : IDisposable
 {
-    private readonly Qwen4VulkanMixers _projections = new(gpu, 256L * 1024 * 1024, shareProjectionScratch: true);
+    private readonly Qwen4VulkanMixers _projections = new(gpu, 256L * 1024 * 1024, shareProjectionScratch: true, profileName: "router");
     private readonly Lock _gate = new();
     private Tensor? _logitsDevice, _indicesDevice, _weightsDevice;
     private float[] _logits = [];
