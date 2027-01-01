@@ -238,6 +238,49 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
     }
 
     [Fact]
+    public void NativeVsGgufControlTensorLayout()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_CONTROL_LAYOUT") == "1",
+            "Checkpoint control tensor comparison requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        using var gguf = GgufModel.Open(path!);
+        int compared = 0;
+        double worstError = 0;
+        foreach (int layer in Enumerable.Range(0, 40))
+        foreach (string suffix in new[] { "ssm_a", "ssm_dt.bias", "ssm_norm.weight", "ssm_conv1d.weight", "hc_attn_norm.weight", "hc_ffn_norm.weight" })
+        {
+            string name = $"blk.{layer}.{suffix}";
+            var n = native.FindTensor(name);
+            if (n is null) continue; // Full-attention layers do not have GDN tensors.
+            var g = gguf.FindTensor(name) ?? throw new InvalidDataException(name);
+            Assert.Equal(n.Value.Dimensions, g.Dimensions);
+            Assert.True(g.DType is DType.Float32 or DType.Float16 or DType.BFloat16,
+                $"Expected an unquantized control tensor for {name}, got {g.DType}.");
+            int count = checked((int)n.Value.ElementCount);
+            float[] x = new float[count], y = new float[count];
+            Dequantize.ToFloat32(native.GetTensorData(n.Value), x, n.Value.DType, count);
+            Dequantize.ToFloat32(gguf.GetTensorData(g), y, g.DType, count);
+            double maxError = 0;
+            for (int i = 0; i < count; i++)
+            {
+                double delta = Math.Abs((double)x[i] - y[i]);
+                if (!double.IsFinite(delta)) throw new InvalidDataException($"Nonfinite {name} at {i}.");
+                maxError = Math.Max(maxError, delta);
+            }
+            Assert.True(maxError <= 0.00001, $"{name}: control tensor max absolute error {maxError:G6}.");
+            worstError = Math.Max(worstError, maxError);
+            compared++;
+        }
+        Assert.True(compared >= 160, $"Only {compared} control tensors compared.");
+        Console.WriteLine($"Compared {compared} native/GGUF control tensors, maximum absolute error {worstError:G6}.");
+    }
+
+    [Fact]
     public unsafe void NativeVsGgufRouterWeightDiagnostics()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTER_WEIGHTS") == "1",
