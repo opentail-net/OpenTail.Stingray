@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using OpenTail.Stingray.Core;
+using OpenTail.Stingray.Cpu;
 using OpenTail.Stingray.Engine;
 using OpenTail.Stingray.Engine.Verification;
 
@@ -233,6 +234,49 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
             pass.ObserveDecodeStages = (layer, stage, values) => stages.Add((layer, stage), values.ToArray());
             pass.Forward(forced, prompt.Length);
             return stages;
+        }
+    }
+
+    [Fact]
+    public unsafe void NativeVsGgufRouterWeightDiagnostics()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_ROUTER_WEIGHTS") == "1",
+            "Checkpoint router weight comparison requires explicit opt-in.");
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 GGUF required.");
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        using var gguf = GgufModel.Open(path!);
+        foreach (int layer in new[] { 0, 10, 19, 31, 39 })
+        {
+            string name = $"blk.{layer}.ffn_gate_inp.weight";
+            var n = native.FindTensor(name) ?? throw new InvalidDataException(name);
+            var g = gguf.FindTensor(name) ?? throw new InvalidDataException(name);
+            Assert.Equal(n.Dimensions, g.Dimensions);
+            int count = checked((int)n.ElementCount);
+            var x = new float[count];
+            var y = new float[count];
+            Dequantize.ToFloat32(native.GetTensorData(n), x, n.DType, count);
+            Dequantize.ToFloat32(gguf.GetTensorData(g), y, g.DType, count);
+            double xx = 0, error = 0, maxError = 0;
+            int different = 0;
+            for (int i = 0; i < count; i++)
+            {
+                double delta = (double)x[i] - y[i];
+                if (!double.IsFinite(delta)) throw new InvalidDataException($"Nonfinite router weight at layer {layer}, index {i}.");
+                xx += (double)x[i] * x[i];
+                error += delta * delta;
+                maxError = Math.Max(maxError, Math.Abs(delta));
+                if (delta != 0) different++;
+            }
+            Assert.True(xx > 0);
+            // These GGUF F32 routers preserve the native BF16 values exactly.
+            if (n.DType == DType.BFloat16 && g.DType == DType.Float32)
+                Assert.True(different == 0, $"Router values differ at layer {layer}: {different} elements, max error {maxError}.");
+            Console.WriteLine($"Router layer {layer}: native {n.DType}, GGUF {g.DType}, " +
+                $"different {different}/{count}, relative L2 {Math.Sqrt(error / xx):G6}, max abs {maxError:G6}");
         }
     }
 
