@@ -92,8 +92,12 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
             Transform(residual[..full], norm[..full], _xn.AsSpan(0, full), width, hc, 0, eps);
             var projectedInput = ProjectionInput(_xn.AsSpan(0, full), full, 1, down.DType);
             if (!_projections.TryProject(down, projectedInput, _lo.AsSpan(0, rank))) return false;
-            if (injectWeight is { } w && !_projections.TryProject(w,
-                ProjectionInput(_xn.AsSpan(0, full), full, 1, w.DType), inject[..hc])) return false;
+            if (injectWeight is { } w)
+            {
+                var injectInput = w.DType == down.DType ? projectedInput
+                    : ProjectionInput(_xn.AsSpan(0, full), full, 1, w.DType);
+                if (!_projections.TryProject(w, injectInput, inject[..hc])) return false;
+            }
             Transform(_lo.AsSpan(0, rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, rank), rank, hc, 1, eps);
             if (!_projections.TryProject(up, ProjectionInput(_activated.AsSpan(0, rank), rank, 1, up.DType), _gates.AsSpan(0, full))) return false;
             Transform(_xn.AsSpan(0, full), _gates.AsSpan(0, full), mixed[..width], width, hc, 2, eps);
@@ -126,11 +130,11 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
             Grow(ref _gates, checked(capacity * full)); Grow(ref _lo, checked(capacity * rank));
             Grow(ref _activated, checked(capacity * rank)); Grow(ref _batchMixed, checked(capacity * width));
             Grow(ref _batchInject, checked(capacity * hc));
-            bool Project(Qwen4ExpTensorRef w, float[] input, float[] output, int count, int cols, int rows)
+            bool Project(Qwen4ExpTensorRef w, float[] input, float[] output, int count, int cols, int rows, bool reuseInput = false)
             {
                 if (w.DType == DType.BFloat16 || (roundQ8Activations && w.DType == DType.Q8_0))
                 {
-                    ProjectionInput(input.AsSpan(0, count * cols), cols, count, w.DType);
+                    if (!reuseInput) ProjectionInput(input.AsSpan(0, count * cols), cols, count, w.DType);
                     input = _roundedInput;
                 }
                 if (_projections.TryProjectBatch(w, input, output, count, cols, rows)) return true;
@@ -144,7 +148,7 @@ internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activa
                 residual.AsSpan(start * full, count * full).CopyTo(_batchInput);
                 Transform(_batchInput.AsSpan(0, count * full), norm[..full], _xn.AsSpan(0, count * full), width, hc, 0, eps, count);
                 if (!Project(down, _xn, _lo, count, full, rank)) return false;
-                if (injectWeight is { } w && !Project(w, _xn, _batchInject, count, full, hc)) return false;
+                if (injectWeight is { } w && !Project(w, _xn, _batchInject, count, full, hc, reuseInput: w.DType == down.DType)) return false;
                 Transform(_lo.AsSpan(0, count * rank), ReadOnlySpan<float>.Empty, _activated.AsSpan(0, count * rank), rank, hc, 1, eps, count);
                 if (!Project(up, _activated, _gates, count, rank, full)) return false;
                 Transform(_xn.AsSpan(0, count * full), _gates.AsSpan(0, count * full), _batchMixed.AsSpan(0, count * width), width, hc, 2, eps, count);
