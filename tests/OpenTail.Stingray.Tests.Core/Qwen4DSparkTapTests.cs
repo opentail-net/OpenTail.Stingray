@@ -383,20 +383,20 @@ public sealed class Qwen4DSparkTapTests
                 .Select(i => 0.02f * MathF.Sin(i * (1.3f + video.FramesChw[a][0] + video.FramesChw[b][0]))).ToArray(), 12, 12));
         engine.ConversationCacheBytes = 4L << 30;
         float[] Frame(float value) => Enumerable.Repeat(value, 3 * 12 * 12).ToArray();
-        async Task<(string Text, long Reused, float[] Taps)> Read(float first, float last)
+        async Task<(string Text, long Reused, float[] Taps)> Read(float first, float last, SpecType spec = SpecType.DSpark)
         {
             long before = engine.PrefillTokensReused;
             var text = new System.Text.StringBuilder();
             var video = new QwenVideoInput([Frame(first), Frame(first), Frame(last)], 12, 4);
             const string prompt = "<|im_start|>user\n<|video_pad|> Describe the video.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
             var sp = new SamplingParams { Temperature = 0, MaxNewTokens = 2, RepetitionPenalty = 1,
-                ThinkingDisabled = true, SpecType = SpecType.DSpark };
+                ThinkingDisabled = true, SpecType = spec };
             await foreach (var chunk in engine.GenerateVideoChunksAsync(prompt, [video], sp))
                 if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
             return (text.ToString(), engine.PrefillTokensReused - before, draft.FirstProposalRows ?? []);
         }
-        var initial = await Read(0, 0);
-        await Read(0, 1); // Establish the shared first temporal chunk boundary.
+        var initial = await Read(0, 0, SpecType.None);
+        await Read(0, 1, SpecType.None); // Establish a tap-bearing shared temporal chunk boundary.
         var warm = await Read(0, 2);
         Assert.Equal(0, initial.Reused);
         Assert.InRange(warm.Reused, 144, long.MaxValue);

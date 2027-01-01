@@ -257,6 +257,8 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 
 >   2027-01-01: Plain Qwen picture, video and audio prefix snapshots now retain and restore DSpark taps when a draft is attached, allowing later DSpark requests to reuse plain-request prefixes. Tap bytes remain charged to the bank. Synthetic picture and audio checkpoint regressions passed 2/2 with zero skips (MCP receipt 4193680dd7274c6f8a727e3dd597ca80), checking changed-media boundaries and warm/cold tap and output parity. Video uses the same prefix path; trained-draft latency remains unmeasured.
 
+>   2027-01-01: The synthetic video checkpoint regression now establishes a shared temporal prefix with plain requests before restoring it in DSpark mode. Changed first frames are rejected and warm/cold tap and output parity are checked. It passed 1/1 with zero skips (MCP receipt e258ea50260b4924b374a8e73a46a684). This does not measure real encoder or trained-draft latency.
+
 Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
 
 ## Not doing (carried from P2)
