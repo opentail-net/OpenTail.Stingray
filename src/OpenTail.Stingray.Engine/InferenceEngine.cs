@@ -691,13 +691,15 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         var pass = (Qwen4ExpForwardPass)_fwd;
         var stops = new Queue<int>();
         int at = 0;
+        // Plain requests can populate the bank for a later DSpark request too.
+        bool preserveTaps = recordDSpark || _dspark is not null;
         if (reuse && _bank is { } bank)
         {
             bool Eligible(ISavedConversation state) =>
-                (!recordMtp || pass.CanReplayMtpPrefix(state)) && (!recordDSpark || pass.CanReplayDSparkPrefix(state));
+                (!recordMtp || pass.CanReplayMtpPrefix(state)) && (!preserveTaps || pass.CanReplayDSparkPrefix(state));
             if (bank.TakeLongest(sequence, Eligible) is { } saved)
             {
-                if (recordDSpark) pass.RestoreConversationWithTaps(saved);
+                if (preserveTaps) pass.RestoreConversationWithTaps(saved);
                 else pass.RestoreConversation(saved);
                 _contTokens = null;
                 at = saved.Length;
@@ -714,7 +716,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             foreach (int start in starts)
             {
                 if (start < from + ConversationBank.MinSharedTokens || start >= sequence.Length
-                    || (!recordDSpark && bank.Holds(sequence.AsSpan(0, start)))) continue;
+                    || (!preserveTaps && bank.Holds(sequence.AsSpan(0, start)))) continue;
                 stops.Enqueue(from = start);
             }
         }
@@ -746,7 +748,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             if (stops.TryPeek(out int reached) && reached == at)
             {
                 stops.Dequeue();
-                if (recordDSpark)
+                if (preserveTaps)
                 {
                     if (pass.SaveConversationWithTaps(_bank!.BudgetBytes) is { } state)
                         _bank.Add(sequence[..at], state, shared: true);

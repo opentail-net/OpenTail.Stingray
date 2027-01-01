@@ -92,14 +92,15 @@ public sealed partial class InferenceEngine
             }
         if (ai != audio.Length) throw new InvalidOperationException("Audio count mismatch.");
 
+        bool preserveTaps = recordDSpark || _dspark is not null;
         bool Eligible(ISavedConversation state) =>
             !spans.Any(s => state.Length > s.Start && state.Length < s.Start + s.Count)
             && (!recordMtp || pass.CanReplayMtpPrefix(state))
-            && (!recordDSpark || pass.CanReplayDSparkPrefix(state));
+            && (!preserveTaps || pass.CanReplayDSparkPrefix(state));
         int at = 0;
         if (bank.TakeLongest(keys, Eligible) is { } saved)
         {
-            if (recordDSpark) pass.RestoreConversationWithTaps(saved);
+            if (preserveTaps) pass.RestoreConversationWithTaps(saved);
             else pass.RestoreConversation(saved);
             _contTokens = null;
             at = saved.Length;
@@ -120,9 +121,9 @@ public sealed partial class InferenceEngine
                     pass.AdvanceEmbedding(span.Soft.AsSpan(t * _audioWidth, _audioWidth), at++);
                 }
                 if (at >= ConversationBank.MinSharedTokens && at < keys.Length
-                    && (recordDSpark || !bank.Holds(keys.AsSpan(0, at))))
+                    && (preserveTaps || !bank.Holds(keys.AsSpan(0, at))))
                 {
-                    if (recordDSpark)
+                    if (preserveTaps)
                     {
                         if (pass.SaveConversationWithTaps(bank.BudgetBytes) is { } state)
                             bank.Add(keys[..at], state, shared: true);
