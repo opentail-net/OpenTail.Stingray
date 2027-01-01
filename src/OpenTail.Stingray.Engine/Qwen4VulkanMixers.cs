@@ -14,12 +14,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private readonly Lock _gate = new();
     private long _bytes;
     private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
-    private long _routedAllocations, _routedReloads, _routedHits, _routedUploadedBytes, _routedSetupTicks, _routedResidentBytes;
+    private long _routedAllocations, _routedReloads, _routedHits, _routedCacheHits, _routedUploadedBytes, _routedSetupTicks, _routedResidentBytes;
     private (nint Gate, nint Up, nint Down)? _routedKey;
     private RoutedWeights? _routedWeights;
-    internal (long Allocations, long Reloads, long UploadedBytes, long Hits, long ResidentBytes) RoutedUploadStats
+    internal (long Allocations, long Reloads, long UploadedBytes, long Hits, long ResidentBytes, long CacheHits) RoutedUploadStats
     {
-        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes, _routedHits, _routedResidentBytes); }
+        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes, _routedHits, _routedResidentBytes, _routedCacheHits); }
     }
 
     private sealed class RoutedWeights(Qwen4VulkanProjection gate, Qwen4VulkanProjection up,
@@ -45,6 +45,15 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         {
             _routedHits++;
             return (current.Gate, current.Up, current.Down);
+        }
+        // Reuse an already resident complete expert without disturbing the LRU.
+        // Partial hits use the scratch slot so filling the cache cannot evict a projection in use.
+        if (_entries.ContainsKey((key.Item1, hidden, cols, gate.DType))
+            && _entries.ContainsKey((key.Item2, hidden, cols, up.DType))
+            && _entries.ContainsKey((key.Item3, cols, hidden, down.DType)))
+        {
+            _routedCacheHits++;
+            return (GetOrCreate(gate, cols, hidden), GetOrCreate(up, cols, hidden), GetOrCreate(down, hidden, cols));
         }
         long started = ProfileEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         _routedKey = null;
@@ -92,7 +101,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         writer.WriteLine($"[q4e-vulkan-{profileName}] hits={_hits} misses={_misses} evictions={_evictions} " +
             $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
             $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedHits={_routedHits} routedUploadedBytes={_routedUploadedBytes} " +
-            $"routedResidentWeightBytes={_routedResidentBytes} totalResidentWeightBytes={_bytes + _routedResidentBytes} " +
+            $"routedCacheHits={_routedCacheHits} routedResidentWeightBytes={_routedResidentBytes} totalResidentWeightBytes={_bytes + _routedResidentBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
             $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");

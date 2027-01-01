@@ -86,6 +86,19 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.Equal(1, transient.RoutedUploadStats.Hits);
             Assert.Equal(3L * cols * hidden * sizeof(ushort), transient.RoutedUploadStats.ResidentBytes);
             Assert.Equal(0, transient.CacheStats.ResidentBytes);
+            using var warm = new Qwen4VulkanMixers(gpu, 1024 * 1024, reuseRoutedUploads: true);
+            Assert.True(warm.TrySharedBatch(Qwen4VulkanExperts.Slice(gr, 0, 0, hidden),
+                Qwen4VulkanExperts.Slice(ur, 0, 0, hidden), Qwen4VulkanExperts.Slice(dr, 0, 0, cols),
+                input, shared, tokens, cols, hidden, cols));
+            var before = warm.CacheStats;
+            Assert.True(warm.TryRoutedBatch(gr, ur, dr, 0, [0], [0, tokens, tokens], singleOrder,
+                singleWeights, input, repeated, tokens, 1, cols, hidden));
+            Match(single, repeated);
+            Assert.Equal(1, warm.RoutedUploadStats.CacheHits);
+            Assert.Equal(0, warm.RoutedUploadStats.Allocations);
+            Assert.Equal(0, warm.RoutedUploadStats.UploadedBytes);
+            Assert.Equal(before.Evictions, warm.CacheStats.Evictions);
+            Assert.Equal(before.UploadedBytes, warm.CacheStats.UploadedBytes);
             for (int t = 0; t < tokens; t++)
             {
                 var x = input.AsSpan(t * cols, cols);
