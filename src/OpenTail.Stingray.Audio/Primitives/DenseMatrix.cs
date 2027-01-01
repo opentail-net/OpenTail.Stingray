@@ -1,5 +1,6 @@
 using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
@@ -12,8 +13,12 @@ public enum DensePrecision
     Float32,
     /// <summary>2 bytes per value, used only when that loses nothing (a checkpoint stored as bfloat16); otherwise float32.</summary>
     NativeBf16,
+    /// <summary>2 bytes per value, rounded to bfloat16's 8 significant bits; the inputs are not rounded.</summary>
+    Bf16,
     /// <summary>About 1 byte per value, with rounding error.</summary>
     Q8,
+    /// <summary>About half a byte per value; only for a matrix that its file has in this form (<see cref="DenseMatrix.FromFile"/>).</summary>
+    Q4K,
 }
 
 /// <summary>
@@ -30,42 +35,89 @@ public sealed class DenseMatrix
     private const int ManyRows = 32;
 
     private readonly float[]? _f32;
-    private readonly ushort[]? _bf16;
-    private readonly byte[]? _q8;
+    private readonly byte[]? _blocks; // otherwise, in _type
+    private readonly DType _type;
+    private readonly GgufModel? _file; // or, in _type too, still in the file that is mapped into memory
+    private readonly GgufTensorInfo _place;
 
     public int OutDim { get; }
     public int InDim { get; }
-    public DensePrecision Precision => _q8 is not null ? DensePrecision.Q8 : _bf16 is not null ? DensePrecision.NativeBf16 : DensePrecision.Float32;
+    public DensePrecision Precision { get; }
 
-    private DenseMatrix(int outDim, int inDim, float[]? f32, ushort[]? bf16, byte[]? q8)
-    {
-        OutDim = outDim;
-        InDim = inDim;
-        _f32 = f32;
-        _bf16 = bf16;
-        _q8 = q8;
-    }
+    private DenseMatrix(int outDim, int inDim, DensePrecision precision, float[]? f32, byte[]? blocks = null, DType type = DType.Float32) =>
+        (OutDim, InDim, Precision, _f32, _blocks, _type) = (outDim, inDim, precision, f32, blocks, type);
 
-    /// <summary>Stores <paramref name="data"/> as asked. Q8 needs InDim a multiple of 32 and bfloat16 needs values that fit it exactly; otherwise float32.</summary>
+    private DenseMatrix(int outDim, int inDim, DensePrecision precision, GgufModel file, GgufTensorInfo place) : this(outDim, inDim, precision, null, null, place.DType) =>
+        (_file, _place) = (file, place);
+
+    private ReadOnlySpan<byte> Stored => _file is null ? _blocks : _file.GetTensorData(_place);
+
+    /// <summary>Stores <paramref name="data"/> as asked. Q8 needs InDim a multiple of 32 and <see cref="DensePrecision.NativeBf16"/> needs values that fit it exactly; otherwise float32.</summary>
     public static DenseMatrix Create(float[] data, int outDim, int inDim, DensePrecision precision)
     {
         ArgumentNullException.ThrowIfNull(data);
         if (data.Length != (long)outDim * inDim) throw new ArgumentException($"Expected {outDim} x {inDim} values, got {data.Length}.", nameof(data));
-        if (precision == DensePrecision.Q8 && inDim % 32 == 0)
-            return new DenseMatrix(outDim, inDim, null, null, Q8_0WeightQuantizer.Quantize(data, outDim, inDim));
-        if (precision == DensePrecision.NativeBf16 && TryToBf16(data) is { } half)
-            return new DenseMatrix(outDim, inDim, null, half, null);
-        return new DenseMatrix(outDim, inDim, data, null, null);
+        return precision switch
+        {
+            DensePrecision.Q8 when inDim % 32 == 0 => new DenseMatrix(outDim, inDim, precision, null, Q8_0WeightQuantizer.Quantize(data, outDim, inDim), DType.Q8_0),
+            DensePrecision.Bf16 => new DenseMatrix(outDim, inDim, precision, null, ToBf16(data), DType.BFloat16),
+            DensePrecision.NativeBf16 when Array.TrueForAll(data, value => (BitConverter.SingleToUInt32Bits(value) & 0xFFFF) == 0) => new DenseMatrix(outDim, inDim, precision, null, ToBf16(data), DType.BFloat16),
+            DensePrecision.Q4K => throw new NotSupportedException("A DenseMatrix takes Q4_K from a file only."),
+            _ => new DenseMatrix(outDim, inDim, DensePrecision.Float32, data),
+        };
     }
 
-    /// <summary>A matrix that is Q8_0 in its file already, used as it is: nothing is rounded again.</summary>
-    /// <param name="blocks">The rows one after the other, 34 bytes for every 32 values.</param>
-    public static DenseMatrix FromQ8(byte[] blocks, int outDim, int inDim)
+    /// <summary>Each value rounded to the nearest bfloat16, halfway ones to the even one. A value that is one already stays the same.</summary>
+    private static byte[] ToBf16(float[] data)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(data.Length * 2);
+        var half = MemoryMarshal.Cast<byte, ushort>(bytes.AsSpan());
+        for (int i = 0; i < data.Length; i++)
+        {
+            uint bits = BitConverter.SingleToUInt32Bits(data[i]);
+            half[i] = (ushort)((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
+        }
+        return bytes;
+    }
+
+    /// <summary>The precision that a voice's environment switch asks for: <c>1</c> is Q8, <c>16</c> is bfloat16 and <c>0</c> is float32; unset or anything else is <paramref name="otherwise"/>.</summary>
+    public static DensePrecision PrecisionFrom(string environmentVariable, DensePrecision otherwise) => Environment.GetEnvironmentVariable(environmentVariable) switch
+    {
+        "1" => DensePrecision.Q8,
+        "16" => DensePrecision.Bf16,
+        "0" => DensePrecision.Float32,
+        _ => otherwise,
+    };
+
+    /// <summary>A matrix that is Q8_0 or Q4_K in its file already, used as it is: nothing is rounded again.</summary>
+    /// <param name="blocks">The rows one after the other.</param>
+    public static DenseMatrix FromStored(byte[] blocks, DType type, int outDim, int inDim)
     {
         ArgumentNullException.ThrowIfNull(blocks);
-        if (inDim % 32 != 0 || blocks.Length != Q8_0WeightQuantizer.ByteSize(outDim, inDim)) throw new ArgumentException($"{blocks.Length} bytes are not {outDim} x {inDim} values in Q8_0.", nameof(blocks));
-        return new DenseMatrix(outDim, inDim, null, null, blocks);
+        if (AsStored(type, inDim) is not { } precision) throw new NotSupportedException($"A DenseMatrix does not take {inDim} inputs in {type} as they are.");
+        if (blocks.Length != outDim * DTypeInfo.ByteSize(inDim, type)) throw new ArgumentException($"{blocks.Length} bytes are not {outDim} x {inDim} values in {type}.", nameof(blocks));
+        return new DenseMatrix(outDim, inDim, precision, null, blocks, type);
     }
+
+    /// <summary>A matrix of a GGUF file, which must stay open. Q8_0 and Q4_K are read where they are, without a copy; other formats become floats, or bfloat16 if that is what they are.</summary>
+    public static DenseMatrix FromFile(GgufModel file, string name, int outDim, int inDim)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        GgufTensorInfo place = file.FindTensor(name) ?? throw new InvalidDataException($"The file has no tensor '{name}'.");
+        if (place.ElementCount != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{name}' has {place.ElementCount} values instead of {outDim} x {inDim}.");
+        if (AsStored(place.DType, inDim) is { } precision) return new DenseMatrix(outDim, inDim, precision, file, place);
+        var data = new float[place.ElementCount];
+        Dequantize.ToFloat32(file.GetTensorData(place), data, place.DType, place.ElementCount);
+        return Create(data, outDim, inDim, DensePrecision.NativeBf16);
+    }
+
+    /// <summary>The precision of a stored format that is used as it is, or null.</summary>
+    private static DensePrecision? AsStored(DType type, int inDim) => type switch
+    {
+        DType.Q8_0 when inDim % 32 == 0 => DensePrecision.Q8,
+        DType.Q4_K when inDim % 256 == 0 => DensePrecision.Q4K,
+        _ => null,
+    };
 
     /// <summary>One row as floats, such as the embedding of one token.</summary>
     public float[] Row(int row)
@@ -73,25 +125,10 @@ public sealed class DenseMatrix
         ArgumentOutOfRangeException.ThrowIfNegative(row);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, OutDim);
         if (_f32 is not null) return _f32.AsSpan(row * InDim, InDim).ToArray();
-        var type = _q8 is not null ? DType.Q8_0 : DType.BFloat16;
-        ReadOnlySpan<byte> bytes = _q8 is not null ? _q8 : System.Runtime.InteropServices.MemoryMarshal.AsBytes(_bf16.AsSpan());
-        int size = (int)DTypeInfo.ByteSize(InDim, type);
+        int size = (int)DTypeInfo.ByteSize(InDim, _type);
         var values = new float[InDim];
-        Dequantize.ToFloat32(bytes.Slice(row * size, size), values, type, InDim);
+        Dequantize.ToFloat32(Stored.Slice(row * size, size), values, _type, InDim);
         return values;
-    }
-
-    /// <summary>The upper half of every value, or null when any lower half is not zero.</summary>
-    private static ushort[]? TryToBf16(float[] data)
-    {
-        var half = GC.AllocateUninitializedArray<ushort>(data.Length);
-        for (int i = 0; i < data.Length; i++)
-        {
-            uint bits = BitConverter.SingleToUInt32Bits(data[i]);
-            if ((bits & 0xFFFF) != 0) return null;
-            half[i] = (ushort)(bits >> 16);
-        }
-        return half;
     }
 
     /// <summary>y = W x. Every float32 output is one managed dot product, so the result does not depend on the thread count.</summary>
@@ -104,13 +141,13 @@ public sealed class DenseMatrix
         if (x.Length != InDim) throw new ArgumentException($"Expected {InDim} inputs, got {x.Length}.", nameof(x));
         (int first, int count) = outputs.GetOffsetAndLength(OutDim);
         var y = new float[count];
-        if (_q8 is not null)
+        if (_f32 is null && _type != DType.BFloat16)
         {
-            ApplyQ8(x, y, 1, first, count);
+            ApplyBlocks(x, y, 1, first, count);
             return y;
         }
         bool small = (long)count * InDim < 1 << 19;
-        if (_bf16 is not null)
+        if (_f32 is null)
         {
             const int Rows = 32;
             if (small) ApplyBf16(x, y, first, 0, count);
@@ -137,9 +174,9 @@ public sealed class DenseMatrix
     [MethodImpl(MethodImplOptions.NoInlining)]
     private unsafe void ApplyBf16(float[] x, float[] y, int first, int from, int to)
     {
-        fixed (ushort* wp = _bf16)
+        fixed (byte* wp = Stored)
         fixed (float* xp = x)
-            for (int o = from; o < to; o++) y[o] = SimdKernels.DotBF16(wp + (long)(first + o) * InDim, xp, InDim);
+            for (int o = from; o < to; o++) y[o] = SimdKernels.DotBF16((ushort*)wp + (long)(first + o) * InDim, xp, InDim);
     }
 
     /// <summary>
@@ -149,22 +186,20 @@ public sealed class DenseMatrix
     public void ApplyRows(ReadOnlySpan<float> input, Span<float> output, int rows)
     {
         if (input.Length < (long)rows * InDim || output.Length < (long)rows * OutDim) throw new ArgumentException("DenseMatrix: input or output too small.");
-        if (_q8 is not null) ApplyQ8(input, output, rows, 0, OutDim);
-        else if (_f32 is not null) DenseKernels.LinearBatchedNoBias(input, _f32, output, rows, InDim, OutDim);
-        else
-            for (int r = 0; r < rows; r++) Apply(input.Slice(r * InDim, InDim).ToArray()).CopyTo(output[(r * OutDim)..]);
+        if (_f32 is not null) DenseKernels.LinearBatchedNoBias(input, _f32, output, rows, InDim, OutDim);
+        else ApplyBlocks(input, output, rows, 0, OutDim);
     }
 
     // Not inlined: the pinned regions must stay in this frame while the parallel mat-vec runs (see DenseKernels.LinearBatchedNoBias).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private unsafe void ApplyQ8(ReadOnlySpan<float> x, Span<float> y, int rows, int first, int count)
+    private unsafe void ApplyBlocks(ReadOnlySpan<float> x, Span<float> y, int rows, int first, int count)
     {
-        fixed (byte* wp = _q8)
+        fixed (byte* wp = Stored)
         fixed (float* xp = x, yp = y)
         {
-            byte* weights = wp + Q8_0WeightQuantizer.ByteSize(first, InDim);
-            if (rows >= ManyRows && PackedSgemmF32.CanGemmStreaming(DType.Q8_0, InDim)) PackedSgemmF32.GemmQuant(yp, xp, weights, DType.Q8_0, rows, count, InDim);
-            else MultiTokenMatVec.MatVec(yp, weights, xp, rows, count, InDim, DType.Q8_0);
+            byte* weights = wp + first * DTypeInfo.ByteSize(InDim, _type);
+            if (rows >= (_type == DType.BFloat16 ? 2 : ManyRows) && PackedSgemmF32.CanGemmStreaming(_type, InDim)) PackedSgemmF32.GemmQuant(yp, xp, weights, _type, rows, count, InDim);
+            else MultiTokenMatVec.MatVec(yp, weights, xp, rows, count, InDim, _type);
         }
     }
 }

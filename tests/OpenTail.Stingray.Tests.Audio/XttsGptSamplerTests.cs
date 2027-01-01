@@ -20,15 +20,15 @@ public sealed class XttsGptSamplerTests : HeavyTestBase
     [Fact]
     public void Generate_Greedy_RealWeights_ExactlyMatchesGoldenOracle()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? melPath = FindRepoFile("scratch-llamacpp-ref/xtts_greedy_golden_mel.txt");
         string? textIdsPath = FindRepoFile("scratch-llamacpp-ref/xtts_greedy_golden_text_ids.txt");
         string? tokensPath = FindRepoFile("scratch-llamacpp-ref/xtts_greedy_golden_tokens.txt");
         Assert.SkipUnless(melPath != null && textIdsPath != null && tokensPath != null,
             "golden greedy-generate files not found (re-run scratch-llamacpp-ref/xtts_greedy_generate_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var condWeights = new XttsConditioningWeights(loader);
         var trunkWeights = new XttsGptWeights(loader);
         var embWeights = new XttsGptEmbeddings(loader);

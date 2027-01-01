@@ -43,7 +43,7 @@ public sealed class XttsGptEmbeddings
     public float[] FinalNormWeight { get; }
     public float[] FinalNormBias { get; }
 
-    public XttsGptEmbeddings(SafetensorsLoader loader)
+    public XttsGptEmbeddings(IWeightLoader loader)
     {
         TextEmbeddingWeight = loader.ReadF32("gpt.text_embedding.weight");
         TextPosEmbeddingWeight = loader.ReadF32("gpt.text_pos_embedding.emb.weight");

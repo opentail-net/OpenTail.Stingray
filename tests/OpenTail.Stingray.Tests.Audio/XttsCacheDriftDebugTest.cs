@@ -17,16 +17,16 @@ public sealed class XttsCacheDriftDebugTest : HeavyTestBase
     [Fact]
     public void CachedStep_MatchesFullRecompute_AcrossGrowingHistory()
     {
-        string? checkpointPath = FindRepoFile("models/xtts-v2/model.safetensors");
+        string? checkpointPath = XttsCheckpoint.Folder;
         Assert.SkipUnless(checkpointPath != null, "XTTS checkpoint not found");
         string? refWav = FindRepoFile("docs/audio-samples/fishspeech-lunch-REFERENCE.wav");
         Assert.SkipUnless(refWav != null, "reference audio not found");
 
-        using var loader = OpenTail.Stingray.Core.SafetensorsLoader.Open(checkpointPath!);
+        using var loader = XttsCheckpoint.Open();
         var condWeights = new OpenTail.Stingray.Audio.Xtts.XttsConditioningWeights(loader);
         var trunkWeights = new OpenTail.Stingray.Audio.Xtts.XttsGptWeights(loader);
         var embWeights = new OpenTail.Stingray.Audio.Xtts.XttsGptEmbeddings(loader);
-        string? checkpointDir = Path.GetDirectoryName(checkpointPath!);
+        string? checkpointDir = checkpointPath;
         string? vocabPath = FindRepoFile(Path.Combine(checkpointDir!, "vocab.json"));
         Assert.SkipUnless(vocabPath != null, "XTTS vocab.json not found");
         var tokenizer = new OpenTail.Stingray.Audio.Xtts.XttsBpeTokenizer(vocabPath!);
@@ -38,8 +38,7 @@ public sealed class XttsCacheDriftDebugTest : HeavyTestBase
         int maxSamples = Math.Min(pcm22050.Length, OpenTail.Stingray.Audio.Xtts.XttsMelExtractor.SampleRate * 6);
         var clipped = pcm22050.AsSpan(0, maxSamples);
         var extractor = OpenTail.Stingray.Audio.Xtts.XttsMelExtractor.ForConditioningCloning();
-        using var melStatsLoader = OpenTail.Stingray.Core.SafetensorsLoader.Open(Path.Combine(checkpointDir!, "mel_stats.safetensors"));
-        float[] melStats = melStatsLoader.ReadF32("mel_stats");
+        float[] melStats = XttsCheckpoint.MelStats();
         float[] mel = extractor.ExtractMel(clipped, melStats);
         int melT = mel.Length / OpenTail.Stingray.Audio.Xtts.XttsMelExtractor.NumMels;
         float[] condLatents = OpenTail.Stingray.Audio.Xtts.XttsConditioningEncoder.Encode(condWeights, mel, melT);
@@ -52,15 +51,9 @@ public sealed class XttsCacheDriftDebugTest : HeavyTestBase
         float[] prefix = OpenTail.Stingray.Audio.Xtts.XttsGptGenerator.BuildPrefix(embWeights, condLatents, numCondLatents, textIds, out int prefixLen);
 
         // Drive the CACHED path manually so we retain raw (pre-final-norm) hidden states.
-        var cache = new OpenTail.Stingray.Audio.Xtts.XttsGptCache(trunkWeights);
-        cache.Reset();
-        int dim = OpenTail.Stingray.Audio.Xtts.XttsGptWeights.ModelDim;
-        for (int i = 0; i < prefixLen; i++)
-            OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, prefix.AsSpan(i * dim, dim));
-
         int startAudioToken = OpenTail.Stingray.Audio.Xtts.XttsGptEmbeddings.AudioStartToken;
-        var startEmb = embWeights.EmbedSingleMel(startAudioToken, 0);
-        float[] lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, startEmb).ToArray();
+        var cache = trunkWeights.Network.NewCache(prefixLen + 64);
+        float[] lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Prompt(trunkWeights, cache, [.. prefix, .. embWeights.EmbedSingleMel(startAudioToken, 0)], prefixLen + 1);
 
         var melTokensSoFar = new List<int> { startAudioToken };
         int[] checkpoints = [1, 5, 10, 20, 40];
@@ -85,6 +78,8 @@ public sealed class XttsCacheDriftDebugTest : HeavyTestBase
                     $"cosineSim={cos:F6} cachedStopLogit={cachedStopLogit:F3} fullStopLogit={fullStopLogit:F3} " +
                     $"cachedTop3Logit={Top3(cachedLogits)} fullTop3Logit={Top3(fullLogits)}");
 
+                Assert.Equal(fullArgmax, cachedArgmax);
+                Assert.True(cos > 0.99999, $"step {step}: cosine {cos}");
                 nextCheckpointIdx++;
             }
 
@@ -100,7 +95,7 @@ public sealed class XttsCacheDriftDebugTest : HeavyTestBase
             }
             melTokensSoFar.Add(next);
             var nextEmb = embWeights.EmbedSingleMel(next, step + 1);
-            lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, nextEmb).ToArray();
+            lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, nextEmb);
         }
     }
 

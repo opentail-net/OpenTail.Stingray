@@ -5,7 +5,7 @@ namespace OpenTail.Stingray.Audio.Xtts;
 /// <summary>
 /// Real XTTS-v2 GPT generation orchestration: builds the real prefix (conditioning latents +
 /// text embeddings), then computes next-mel-token logits given the mel tokens generated so far.
-/// Supports high-speed O(1) single-step generation via <see cref="XttsGptCache"/>.
+/// The prefix goes through the network at once, each code after it alone, with a memory of what came before (<see cref="Primitives.HeadKvCache"/>).
 /// </summary>
 public static class XttsGptGenerator
 {
@@ -46,7 +46,6 @@ public static class XttsGptGenerator
     public static IEnumerable<(int TokenId, float[] Latent)> GenerateLatentsStream(
         XttsGptWeights trunkWeights,
         XttsGptEmbeddings emb,
-        XttsGptCache cache,
         float[] prefixTokenMajor,
         int prefixLen,
         Random rng,
@@ -54,27 +53,18 @@ public static class XttsGptGenerator
         int maxTokens = XttsGptSampler.MaxAudioTokens)
     {
         p ??= XttsGptSampler.DefaultParams;
-        cache.Reset();
-
         int dim = XttsGptWeights.ModelDim;
 
-        // 1. Prefill prefix tokens (cond latents + text tokens)
-        for (int i = 0; i < prefixLen; i++)
-        {
-            var tokenVec = prefixTokenMajor.AsSpan(i * dim, dim);
-            XttsGptTrunk.Step(trunkWeights, cache, tokenVec, computeFinalNorm: false);
-        }
-
-        // 2. Feed start audio token (token 0 in mel modality)
+        // The prefix (voice and text) and the start of the sound
         int startAudioToken = XttsGptEmbeddings.AudioStartToken;
-        var startMelEmb = emb.EmbedSingleMel(startAudioToken, 0);
-        var lastHidden = new float[dim];
-        XttsGptTrunk.Step(trunkWeights, cache, startMelEmb).CopyTo(lastHidden);
+        var cache = trunkWeights.Network.NewCache(prefixLen + 256);
+        float[] prompt = [.. prefixTokenMajor.AsSpan(0, prefixLen * dim), .. emb.EmbedSingleMel(startAudioToken, 0)];
+        float[] lastHidden = XttsGptTrunk.Prompt(trunkWeights, cache, prompt, prefixLen + 1);
 
         yield return (startAudioToken, emb.FinalNormOnly(lastHidden));
 
-        var melTokensSoFar = new List<int> { startAudioToken };
-        var generated = new List<int>();
+        var seen = new HashSet<int>();
+        var distinct = new List<int>(); // in the order of their first use
 
         for (int step = 0; step < maxTokens; step++)
         {
@@ -90,31 +80,27 @@ public static class XttsGptGenerator
             // by direct comparison against the real reference: with the compounding penalty, a
             // token seen many times across a stuck repetitive stretch gets an astronomically large
             // penalty (penalty^10+) that behaves nothing like the real reference's constant one.
-            var samplingParams = generated.Count > 0 ? p with { PreviousTokens = generated.Distinct().ToList() } : p;
+            var samplingParams = distinct.Count > 0 ? p with { PreviousTokens = distinct } : p;
             int next = Sampler.Sample(logits, samplingParams, rng);
 
             if (next == XttsGptEmbeddings.AudioStopToken)
                 break;
 
-            generated.Add(next);
-            melTokensSoFar.Add(next);
+            if (seen.Add(next)) distinct.Add(next);
 
             // Step with the next generated token at mel position (step + 1)
             var melVec = emb.EmbedSingleMel(next, step + 1);
-            XttsGptTrunk.Step(trunkWeights, cache, melVec).CopyTo(lastHidden);
+            lastHidden = XttsGptTrunk.Step(trunkWeights, cache, melVec);
             yield return (next, emb.FinalNormOnly(lastHidden));
         }
     }
 
     /// <summary>
-    /// Fast KV-cached autoregressive mel-token generation loop:
-    /// Prefills the prefix once into XttsGptCache, then evaluates single-token steps in O(1) time
-    /// per layer, accumulating the exact vocoder latents along the way.
+    /// <see cref="GenerateLatentsStream"/> to the end: the codes, and what the vocoder turns into sound.
     /// </summary>
     public static (List<int> GeneratedCodes, float[] Latents) Generate(
         XttsGptWeights trunkWeights,
         XttsGptEmbeddings emb,
-        XttsGptCache cache,
         float[] prefixTokenMajor,
         int prefixLen,
         Random rng,
@@ -126,7 +112,7 @@ public static class XttsGptGenerator
         var generated = new List<int>();
 
         bool isFirst = true;
-        foreach (var (token, latent) in GenerateLatentsStream(trunkWeights, emb, cache, prefixTokenMajor, prefixLen, rng, p, maxTokens))
+        foreach (var (token, latent) in GenerateLatentsStream(trunkWeights, emb, prefixTokenMajor, prefixLen, rng, p, maxTokens))
         {
             if (isFirst)
             {
@@ -168,17 +154,7 @@ public static class XttsGptGenerator
         Array.Copy(prefixTokenMajor, 0, fullTokenMajor, 0, prefixTokenMajor.Length);
         Array.Copy(melEmb, 0, fullTokenMajor, prefixTokenMajor.Length, melEmb.Length);
 
-        // XttsGptTrunk.Forward expects channel-first [dim, T].
-        var channelFirst = new float[dim * totalT];
-        for (int ti = 0; ti < totalT; ti++)
-            for (int d = 0; d < dim; d++)
-                channelFirst[d * totalT + ti] = fullTokenMajor[ti * dim + d];
-
-        var trunkOut = XttsGptTrunk.Forward(trunkWeights, channelFirst, totalT);
-
-        var lastHidden = new float[dim];
-        for (int d = 0; d < dim; d++) lastHidden[d] = trunkOut[d * totalT + (totalT - 1)];
-
-        return emb.MelLogits(lastHidden);
+        float[] trunkOut = XttsGptTrunk.Forward(trunkWeights, fullTokenMajor, totalT);
+        return emb.MelLogits(trunkOut[^dim..]);
     }
 }

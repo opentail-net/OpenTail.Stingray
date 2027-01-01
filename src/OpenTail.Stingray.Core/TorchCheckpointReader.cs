@@ -16,19 +16,20 @@ public sealed record TorchTensor(int[] Shape, float[] Data);
 /// This is not a general unpickler and never executes anything: it interprets only the opcodes
 /// <c>torch.save</c> emits for nested dicts of tensors, and the only callables it accepts are
 /// <c>collections.OrderedDict</c>, <c>torch._utils._rebuild_parameter</c> (the tensor in it) and <c>torch._utils._rebuild_tensor_v2</c> (storages: Float/Half/BFloat16, plus Long/Int such as BatchNorm's <c>num_batches_tracked</c>, converted to float).
-/// Anything else (another global, the legacy tar format) is refused with the name of what
-/// was found. Nested dicts are flattened with dotted keys.
+/// A call of anything else, and the legacy tar format, is refused with the name of what
+/// was found; an object of another class is passed over without being made. Nested dicts are flattened with dotted keys.
 /// </summary>
-public sealed class TorchCheckpointReader : IDisposable
+public sealed class TorchCheckpointReader : IWeightLoader
 {
-    private readonly string _path, _root;
+    private readonly string _path, _root, _prefix;
     private readonly ZipArchive _zip;
     private readonly Dictionary<string, View> _views = new(StringComparer.Ordinal);
     private (string Key, byte[] Bytes)? _last; // the storage read last, for the tensors that share one
 
-    private TorchCheckpointReader(string path)
+    private TorchCheckpointReader(string path, string prefix)
     {
         _path = path;
+        _prefix = prefix;
         _zip = ZipFile.OpenRead(path);
         try
         {
@@ -60,7 +61,8 @@ public sealed class TorchCheckpointReader : IDisposable
     }
 
     /// <summary>Opens a checkpoint to read its tensors one at a time (<see cref="Tensor"/>), for a large file of which the numbers should not all be in memory at once.</summary>
-    public static TorchCheckpointReader Open(string path) => new(path);
+    /// <param name="prefix">Left out of every name, and names without it do not count: <c>model.</c> for a file that keeps its weights in a dict "model" beside other things.</param>
+    public static TorchCheckpointReader Open(string path, string prefix = "") => new(path, prefix);
 
     /// <summary>Every tensor of a checkpoint.</summary>
     public static Dictionary<string, TorchTensor> Read(string path)
@@ -75,6 +77,16 @@ public sealed class TorchCheckpointReader : IDisposable
     public bool Contains(string name) => _views.ContainsKey(name);
 
     public void Dispose() => _zip.Dispose();
+
+    /// <inheritdoc/>
+    public float[] ReadF32(string name) => Tensor(name).Data;
+
+    /// <summary>Never: the file is an archive, not a mapping.</summary>
+    public bool TryGetRaw(string name, out nint dataPtr, out long byteLen, out DType dtype, out int rows, out int cols)
+    {
+        (dataPtr, byteLen, dtype, rows, cols) = (0, 0, default, 0, 0);
+        return false;
+    }
 
     /// <summary>Reads one tensor from the file.</summary>
     public TorchTensor Tensor(string name)
@@ -175,7 +187,7 @@ public sealed class TorchCheckpointReader : IDisposable
         switch (o)
         {
             case View view:
-                _views[prefix] = view;
+                if (prefix.StartsWith(_prefix, StringComparison.Ordinal)) _views[prefix[_prefix.Length..]] = view;
                 break;
             case List<KeyValuePair<object, object>> dict:
                 foreach (var (k, v) in dict)
@@ -198,6 +210,8 @@ public sealed class TorchCheckpointReader : IDisposable
     private sealed record View(StorageRef Storage, long Offset, int[] Shape, long[] Stride);
 
     private sealed class Mark;
+
+    private sealed class SomeObject;
 
     private sealed class Unpickler(byte[] data)
     {
@@ -343,7 +357,12 @@ public sealed class TorchCheckpointReader : IDisposable
                         _stack.Push(Reduce(_stack.Pop(), args));
                         break;
                     }
-                    case (byte)'b': // BUILD: OrderedDict state (e.g. _metadata) — no weights, ignore
+                    case 0x81: // NEWOBJ: an object of some class, such as the settings that XTTS keeps beside its weights. Nothing is created or called; it stands for something without weights.
+                        _stack.Pop();
+                        _stack.Pop();
+                        _stack.Push(new SomeObject());
+                        break;
+                    case (byte)'b': // BUILD: the state of an OrderedDict (e.g. _metadata) or of such an object — no weights, ignore
                         _stack.Pop();
                         break;
                     default:

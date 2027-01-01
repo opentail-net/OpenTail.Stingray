@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Audio.Bark;
 using Xunit;
 
@@ -57,7 +58,7 @@ public sealed class BarkAttentionTests
         for (int i = 0; i < qkv.Length; i++) qkv[i] = (float)(rng.NextDouble() * 2 - 1);
 
         var actual = new float[len * D];
-        BarkBlocks.Attend(qkv, len, first: 0, actual, causal);
+        Gpt2Network.Attend(qkv, len, first: 0, actual, D, BarkArchitecture.Heads, causal);
         float[] expected = Naive(qkv, len, causal);
 
         float maxDiff = 0;

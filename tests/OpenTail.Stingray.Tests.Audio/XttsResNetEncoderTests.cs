@@ -23,13 +23,13 @@ public sealed class XttsResNetEncoderTests : HeavyTestBase
     [Fact]
     public void Forward_RealAudio_MatchesGoldenOracle()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? wavPath = FindRepoFile("scratch-llamacpp-ref/xtts_speaker_mel_golden_wav.txt");
         string? outPath = FindRepoFile("scratch-llamacpp-ref/xtts_resnet_encoder_golden_output.txt");
         Assert.SkipUnless(wavPath != null && outPath != null, "golden ResNet encoder files not found (re-run scratch-llamacpp-ref/xtts_resnet_encoder_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var weights = new XttsResNetWeights(loader, "hifigan_decoder.speaker_encoder");
 
         float[] wav = ReadCsv(wavPath!);
@@ -48,6 +48,6 @@ public sealed class XttsResNetEncoderTests : HeavyTestBase
             Assert.False(float.IsInfinity(v), "speaker embedding must not contain Infinity");
         }
         double cosine = Cosine(embedding, golden);
-        Assert.True(cosine > 0.99, $"speaker embedding cosine {cosine} too low vs golden");
+        Assert.True(cosine > 0.999999, $"speaker embedding cosine {cosine} too low vs golden");
     }
 }

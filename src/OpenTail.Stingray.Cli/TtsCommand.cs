@@ -179,8 +179,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         ["models/mms-tts-eng"], DirMarker: "model.safetensors",
         Extra: "The directory must contain config.json/vocab.json/model.safetensors (from huggingface.co/facebook/mms-tts-<lang>).");
     private static readonly ModelSearch XttsSearch = new("XTTS-v2", "an XTTS-v2 checkpoint directory", "models/xtts-v2",
-        ["models/xtts-v2"], DirMarker: "model.safetensors",
-        Extra: "The directory must contain vocab.json/model.safetensors/mel_stats.safetensors (converted from huggingface.co/coqui/XTTS-v2's model.pth via scratch-llamacpp-ref/xtts_convert_to_safetensors.py). XTTS-v2 also requires --ref-audio (a real voice-cloning source clip).");
+        ["models/xtts-v2"], DirMarker: "vocab.json",
+        Extra: "The directory must contain vocab.json, model.pth and mel_stats.pth from huggingface.co/coqui/XTTS-v2 (or the last two converted to safetensors). XTTS-v2 also requires --ref-audio (a real voice-cloning source clip).");
 
     internal int ExecuteInternal(Settings s, CancellationToken cancellation = default) => Execute(s, cancellation);
 

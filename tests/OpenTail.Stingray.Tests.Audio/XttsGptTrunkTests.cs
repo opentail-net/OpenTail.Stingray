@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Audio.Xtts;
 
 namespace OpenTail.Stingray.Tests.Audio;
@@ -14,51 +15,46 @@ public sealed class XttsGptTrunkTests : HeavyTestBase
     private static float[] ReadCsv(string path) =>
         Array.ConvertAll(File.ReadAllText(path).Trim().Split(','), float.Parse);
 
-    private static double Cosine(float[] a, float[] b)
+    private static double RelativeError(float[] a, float[] golden)
     {
-        double dot = 0, na = 0, nb = 0;
-        for (int i = 0; i < a.Length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
-        return dot / (Math.Sqrt(na) * Math.Sqrt(nb));
+        Assert.Equal(golden.Length, a.Length);
+        double difference = 0, size = 0;
+        for (int i = 0; i < a.Length; i++) { difference += Math.Pow((double)a[i] - golden[i], 2); size += Math.Pow(golden[i], 2); }
+        return Math.Sqrt(difference / size);
     }
 
-    [Fact]
-    public void Forward_RealWeights_MatchesGoldenOracle()
+    [Theory]
+    [InlineData(DensePrecision.Float32, 1e-4)]
+    [InlineData(DensePrecision.Bf16, 1e-2)]
+    [InlineData(DensePrecision.Q8, 5e-2)]
+    public void Forward_RealWeights_MatchesGoldenOracle(DensePrecision precision, double tolerance)
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found (run scratch-llamacpp-ref/xtts_convert_to_safetensors.py)");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? inputPath = FindRepoFile("scratch-llamacpp-ref/xtts_gpt_trunk_golden_input.txt");
         string? outputPath = FindRepoFile("scratch-llamacpp-ref/xtts_gpt_trunk_golden_output.txt");
         Assert.SkipUnless(inputPath != null && outputPath != null, "golden GPT trunk files not found (re-run scratch-llamacpp-ref/xtts_gpt_trunk_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
-        var weights = new XttsGptWeights(loader);
+        using var loader = XttsCheckpoint.Open();
+        var weights = new XttsGptWeights(loader, precision);
 
-        // Golden input is real PyTorch [1, T, dim] token-major (index = t*dim+d) -- transpose to
-        // this codebase's channel-first [dim, T] (index = d*T+t) convention.
-        float[] tokenMajor = ReadCsv(inputPath!);
-        const int dim = XttsGptWeights.ModelDim;
-        int t = tokenMajor.Length / dim;
-        var channelFirst = new float[dim * t];
-        for (int ti = 0; ti < t; ti++)
-            for (int d = 0; d < dim; d++)
-                channelFirst[d * t + ti] = tokenMajor[ti * dim + d];
+        // Both files are PyTorch [1, T, dim], row by row.
+        float[] input = ReadCsv(inputPath!), golden = ReadCsv(outputPath!);
+        int rows = input.Length / XttsGptWeights.ModelDim;
+        float[] output = XttsGptTrunk.Forward(weights, input, rows);
+        double error = RelativeError(output, golden);
 
-        float[] output = XttsGptTrunk.Forward(weights, channelFirst, t);
+        // The same rows, the first ones at once and the rest one at a time.
+        var cache = weights.Network.NewCache(rows);
+        const int Dim = XttsGptWeights.ModelDim;
+        int together = rows / 2;
+        List<float> stepped = [.. XttsGptTrunk.Prompt(weights, cache, input[..(together * Dim)], together)];
+        for (int i = together; i < rows; i++) stepped.AddRange(XttsGptTrunk.Step(weights, cache, input.AsSpan(i * Dim, Dim)));
+        double errorOfSteps = RelativeError([.. stepped], golden[((together - 1) * Dim)..]);
 
-        // Golden output is also real PyTorch [1, T, dim] token-major -- transpose for comparison.
-        float[] goldenTokenMajor = ReadCsv(outputPath!);
-        var goldenChannelFirst = new float[goldenTokenMajor.Length];
-        for (int ti = 0; ti < t; ti++)
-            for (int d = 0; d < dim; d++)
-                goldenChannelFirst[d * t + ti] = goldenTokenMajor[ti * dim + d];
-
-        Assert.Equal(goldenChannelFirst.Length, output.Length);
-        foreach (float v in output)
-        {
-            Assert.False(float.IsNaN(v), "GPT trunk output must not contain NaN");
-            Assert.False(float.IsInfinity(v), "GPT trunk output must not contain Infinity");
-        }
-        double cosine = Cosine(output, goldenChannelFirst);
-        Assert.True(cosine > 0.99, $"GPT trunk output cosine {cosine} too low vs golden");
+        Console.WriteLine($"XTTS_TRUNK {precision}: {rows} rows, relative error {error:E3} at once, {errorOfSteps:E3} in steps");
+        Assert.Equal(precision, weights.Precision);
+        Assert.True(error < tolerance, $"relative error {error}");
+        Assert.True(errorOfSteps < tolerance, $"relative error of the steps {errorOfSteps}");
     }
 }

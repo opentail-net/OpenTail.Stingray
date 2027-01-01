@@ -26,14 +26,13 @@ public sealed class XttsCloningMelExtractorTests : HeavyTestBase
     [Fact]
     public void ExtractMel_RealAudio_MatchesGoldenOracle()
     {
-        string? melStatsPath = FindRepoFile("models/xtts-v2/mel_stats.safetensors");
-        Assert.SkipUnless(melStatsPath != null, "models/xtts-v2/mel_stats.safetensors not found");
+        string? melStatsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(melStatsPath != null, XttsCheckpoint.Missing);
         string? wavPath = FindRepoFile("scratch-llamacpp-ref/xtts_cloning_mel_golden_wav.txt");
         string? outPath = FindRepoFile("scratch-llamacpp-ref/xtts_cloning_mel_golden_output.txt");
         Assert.SkipUnless(wavPath != null && outPath != null, "golden cloning-mel files not found (re-run scratch-llamacpp-ref/xtts_cloning_mel_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(melStatsPath!);
-        float[] melStats = loader.ReadF32("mel_stats");
+        float[] melStats = XttsCheckpoint.MelStats();
 
         float[] wav = ReadCsv(wavPath!);
 

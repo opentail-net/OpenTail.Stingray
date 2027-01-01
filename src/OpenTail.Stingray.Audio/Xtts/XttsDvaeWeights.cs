@@ -78,7 +78,7 @@ public sealed class XttsDvaeResBlockWeights
     public float[] Conv4Weight { get; } // net.4, k1
     public float[] Conv4Bias { get; }
 
-    public XttsDvaeResBlockWeights(SafetensorsLoader loader, string prefix)
+    public XttsDvaeResBlockWeights(IWeightLoader loader, string prefix)
     {
         Conv0Weight = loader.ReadF32($"{prefix}.net.0.weight");
         Conv0Bias = loader.ReadF32($"{prefix}.net.0.bias");

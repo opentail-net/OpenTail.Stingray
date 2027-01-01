@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
@@ -174,7 +175,7 @@ public sealed class BarkVoicePresetTests
 
         var tensors = TorchCheckpointReader.Read(BarkReferenceGoldenTests.CheckpointPath);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
-            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: vocab, quantizeQ8: false);
+            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: vocab, precision: DensePrecision.Float32);
 
         var st = gpt.NewState();
         float[] logits = PrimeSemantic(gpt, st, text, history);
@@ -238,7 +239,7 @@ public sealed class BarkVoicePresetTests
 
         var tensors = TorchCheckpointReader.Read(BarkReferenceGoldenTests.CheckpointPath);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
-            prefix: "coarse_acoustics.", vocabIn: BarkArchitecture.CoarseInputVocab, vocabOut: BarkArchitecture.CoarseOutputVocab, quantizeQ8: false);
+            prefix: "coarse_acoustics.", vocabIn: BarkArchitecture.CoarseInputVocab, vocabOut: BarkArchitecture.CoarseOutputVocab, precision: DensePrecision.Float32);
         const int vocab = BarkArchitecture.CoarseOutputVocab;
 
         foreach (int w in new[] { 0, 1, last })

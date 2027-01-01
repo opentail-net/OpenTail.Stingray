@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.Xtts;
 
@@ -27,7 +28,7 @@ public static class XttsResNetEncoder
 
         // conv1 (1->32, k3, s1, p1) + relu + bn1. Input is [1, 64(H), T(W)] (mel bins as height, time as width).
         int h = melDim, wid = t;
-        var cur = XttsResNetKernels.Conv2d(x, 1, h, wid, w.Conv1Weight, XttsResNetWeights.NumFilters[0], kernel: 3, stride: 1, pad: 1, out h, out wid, bias: w.Conv1Bias);
+        var cur = ConformerKernels.Conv2d(x, 1, h, wid, w.Conv1Weight, w.Conv1Bias, XttsResNetWeights.NumFilters[0], kernel: 3, stride: 1, pad: 1, padEnd: 1, out h, out wid);
         XttsResNetKernels.ReluInPlace(cur);
         XttsResNetKernels.BatchNorm2dInPlace(cur, XttsResNetWeights.NumFilters[0], h, wid, w.Bn1.Weight, w.Bn1.Bias, w.Bn1.RunningMean, w.Bn1.RunningVar);
 
@@ -93,11 +94,11 @@ public static class XttsResNetEncoder
 
     private static (float[] Output, int H, int W) ResBlockForward(float[] x, int inCh, int h, int w, XttsResBlockWeights bw, int outCh, int stride)
     {
-        var out1 = XttsResNetKernels.Conv2d(x, inCh, h, w, bw.Conv1Weight, outCh, kernel: 3, stride: stride, pad: 1, out int h1, out int w1);
+        var out1 = ConformerKernels.Conv2d(x, inCh, h, w, bw.Conv1Weight, null, outCh, kernel: 3, stride: stride, pad: 1, padEnd: 1, out int h1, out int w1);
         XttsResNetKernels.ReluInPlace(out1);
         XttsResNetKernels.BatchNorm2dInPlace(out1, outCh, h1, w1, bw.Bn1.Weight, bw.Bn1.Bias, bw.Bn1.RunningMean, bw.Bn1.RunningVar);
 
-        var out2 = XttsResNetKernels.Conv2d(out1, outCh, h1, w1, bw.Conv2Weight, outCh, kernel: 3, stride: 1, pad: 1, out int h2, out int w2);
+        var out2 = ConformerKernels.Conv2d(out1, outCh, h1, w1, bw.Conv2Weight, null, outCh, kernel: 3, stride: 1, pad: 1, padEnd: 1, out int h2, out int w2);
         XttsResNetKernels.BatchNorm2dInPlace(out2, outCh, h2, w2, bw.Bn2.Weight, bw.Bn2.Bias, bw.Bn2.RunningMean, bw.Bn2.RunningVar);
 
         var se = XttsResNetKernels.SqueezeExcite(out2, outCh, h2, w2, bw.SeFc0Weight, bw.SeFc0Bias, bw.SeFc2Weight, bw.SeFc2Bias, bw.SeReducedCh);
@@ -105,7 +106,7 @@ public static class XttsResNetEncoder
         float[] residual;
         if (bw.DownsampleConvWeight is not null)
         {
-            residual = XttsResNetKernels.Conv2d(x, inCh, h, w, bw.DownsampleConvWeight, outCh, kernel: 1, stride: stride, pad: 0, out _, out _);
+            residual = ConformerKernels.Conv2d(x, inCh, h, w, bw.DownsampleConvWeight, null, outCh, kernel: 1, stride: stride, pad: 0, padEnd: 0, out _, out _);
             XttsResNetKernels.BatchNorm2dInPlace(residual, outCh, h2, w2, bw.DownsampleBn!.Weight, bw.DownsampleBn.Bias, bw.DownsampleBn.RunningMean, bw.DownsampleBn.RunningVar);
         }
         else
@@ -122,10 +123,10 @@ public static class XttsResNetEncoder
     /// <summary>Real attention head: Conv1d(2048->128,k1)+bias -> ReLU -> BatchNorm1d(128) -> Conv1d(128->2048,k1)+bias -> Softmax(dim=time).</summary>
     private static float[] AttentionForward(XttsResNetWeights w, float[] x, int ch, int t)
     {
-        var h1 = Conv1x1WithBias(x, ch, t, w.Attn0Weight, w.Attn0Bias, 128);
+        var h1 = VitsAttentionKernels.Conv1x1(x, ch, t, w.Attn0Weight, w.Attn0Bias, 128);
         XttsResNetKernels.ReluInPlace(h1);
         XttsResNetKernels.BatchNorm1dInPlace(h1, 128, t, w.Attn2Bn.Weight, w.Attn2Bn.Bias, w.Attn2Bn.RunningMean, w.Attn2Bn.RunningVar);
-        var h2 = Conv1x1WithBias(h1, 128, t, w.Attn3Weight, w.Attn3Bias, ch);
+        var h2 = VitsAttentionKernels.Conv1x1(h1, 128, t, w.Attn3Weight, w.Attn3Bias, ch);
 
         // Softmax over TIME (dim=2 in the real [B,C,T] tensor) -- per-channel, across all t.
         for (int c = 0; c < ch; c++)
@@ -139,23 +140,6 @@ public static class XttsResNetEncoder
             for (int i = 0; i < t; i++) h2[baseIdx + i] *= inv;
         }
         return h2;
-    }
-
-    private static float[] Conv1x1WithBias(float[] input, int inCh, int t, float[] weight, float[] bias, int outCh)
-    {
-        var output = new float[outCh * t];
-        for (int o = 0; o < outCh; o++)
-        {
-            float b = bias[o];
-            int wBase = o * inCh;
-            for (int ti = 0; ti < t; ti++)
-            {
-                float sum = b;
-                for (int i = 0; i < inCh; i++) sum += weight[wBase + i] * input[i * t + ti];
-                output[o * t + ti] = sum;
-            }
-        }
-        return output;
     }
 
     // Perf-sweep horizontal pass (docs/4-performance/perf-sweep-plan.md): was a naive O(outDim*inDim) scalar

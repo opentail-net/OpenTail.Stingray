@@ -24,14 +24,14 @@ public sealed class XttsHifiDecoderTests : HeavyTestBase
     [Fact]
     public void Forward_SyntheticInput_MatchesGoldenOracle()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? latentsPath = FindRepoFile("scratch-llamacpp-ref/xtts_hifidecoder_golden_latents.txt");
         string? gPath = FindRepoFile("scratch-llamacpp-ref/xtts_hifidecoder_golden_g.txt");
         string? outPath = FindRepoFile("scratch-llamacpp-ref/xtts_hifidecoder_golden_out.txt");
         Assert.SkipUnless(latentsPath != null && gPath != null && outPath != null, "golden hifi decoder files not found (re-run scratch-llamacpp-ref/xtts_hifidecoder_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var weights = new XttsVocoderWeights(loader, "hifigan_decoder.waveform_decoder");
 
         float[] latents = ReadCsv(latentsPath!);

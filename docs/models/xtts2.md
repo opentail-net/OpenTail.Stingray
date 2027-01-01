@@ -41,9 +41,11 @@ Coqui XTTS-v2 is a state-of-the-art multilingual voice cloning pipeline capable 
 
 | Model | Format | Size | Function | Hugging Face Repository |
 |---|---|---|---|---|
-| **XTTS-v2 Main Model** | `model.safetensors` | ~1.8 GB | GPT-2 codec predictor & Vocoder | [coqui/XTTS-v2](https://huggingface.co/coqui/XTTS-v2) |
-| **XTTS-v2 Speaker Encoder** | `speaker_encoder.safetensors` | ~45 MB | Voice embedding extractor | [coqui/XTTS-v2](https://huggingface.co/coqui/XTTS-v2) |
-| **XTTS-v2 Vocoder Config** | `config.json` | ~4 KB | Hyperparameters & sample rate | [coqui/XTTS-v2](https://huggingface.co/coqui/XTTS-v2) |
+| **Weights** | `model.pth` | 1.9 GB | The voice, the GPT-2 that writes the sound codes, and the vocoder | [coqui/XTTS-v2](https://huggingface.co/coqui/XTTS-v2) |
+| **Mel statistics** | `mel_stats.pth` | 1 KB | Scales the reference clip | the same |
+| **Tokenizer** | `vocab.json` | 0.4 MB | The text's tokens | the same |
+
+Put the three files in one folder; nothing needs to be converted. Files converted to `model.safetensors` and `mel_stats.safetensors` work too.
 
 ---
 
@@ -73,9 +75,9 @@ Console.WriteLine($"Cloned voice audio generated: {result.Duration.TotalSeconds:
 
 ```bash
 # Clone voice from reference clip
-stingray tts -e xtts2 \
+stingray tts -e xtts \
              -m models/xtts-v2 \
-             --speaker-audio samples/my_voice_reference.wav \
+             --ref-audio samples/my_voice_reference.wav \
              -t "Hello world in my cloned voice." \
              -o cloned.wav
 ```

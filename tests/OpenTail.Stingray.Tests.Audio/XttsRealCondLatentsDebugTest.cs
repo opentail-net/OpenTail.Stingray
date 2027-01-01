@@ -22,7 +22,7 @@ public sealed class XttsRealCondLatentsDebugTest : HeavyTestBase
     [Fact]
     public void RealCondLatents_RealTextIds_DoesOurPortStop()
     {
-        string? checkpointPath = FindRepoFile("models/xtts-v2/model.safetensors");
+        string? checkpointPath = XttsCheckpoint.Folder;
         Assert.SkipUnless(checkpointPath != null, "XTTS checkpoint not found");
         string? condPath = FindRepoFile("scratch-llamacpp-ref/xtts_real_cond_latents.txt");
         string? shapePath = FindRepoFile("scratch-llamacpp-ref/xtts_real_cond_latents_shape.txt");
@@ -31,7 +31,7 @@ public sealed class XttsRealCondLatentsDebugTest : HeavyTestBase
         Assert.SkipUnless(condPath != null && shapePath != null && textIdsPath != null,
             "real cond-latent dump not found (run scratch-llamacpp-ref/xtts_real_generation_length_check.py first)");
 
-        using var loader = OpenTail.Stingray.Core.SafetensorsLoader.Open(checkpointPath!);
+        using var loader = XttsCheckpoint.Open();
         var trunkWeights = new OpenTail.Stingray.Audio.Xtts.XttsGptWeights(loader);
         var embWeights = new OpenTail.Stingray.Audio.Xtts.XttsGptEmbeddings(loader);
 
@@ -53,14 +53,9 @@ public sealed class XttsRealCondLatentsDebugTest : HeavyTestBase
 
         float[] prefix = OpenTail.Stingray.Audio.Xtts.XttsGptGenerator.BuildPrefix(embWeights, condChannelFirst, numCondLatents, textIds, out int prefixLen);
 
-        var cache = new OpenTail.Stingray.Audio.Xtts.XttsGptCache(trunkWeights);
-        cache.Reset();
-        for (int i = 0; i < prefixLen; i++)
-            OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, prefix.AsSpan(i * OpenTail.Stingray.Audio.Xtts.XttsGptWeights.ModelDim, OpenTail.Stingray.Audio.Xtts.XttsGptWeights.ModelDim));
-
         int startAudioToken = OpenTail.Stingray.Audio.Xtts.XttsGptEmbeddings.AudioStartToken;
-        var startEmb = embWeights.EmbedSingleMel(startAudioToken, 0);
-        float[] lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, startEmb).ToArray();
+        var cache = trunkWeights.Network.NewCache(prefixLen + 64);
+        float[] lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Prompt(trunkWeights, cache, [.. prefix, .. embWeights.EmbedSingleMel(startAudioToken, 0)], prefixLen + 1);
 
         var generated = new List<int>();
         int maxSteps = 150;
@@ -79,7 +74,7 @@ public sealed class XttsRealCondLatentsDebugTest : HeavyTestBase
             if (step < 10 || step % 10 == 0)
                 Console.Error.WriteLine($"[XttsRealCond] step={step} argmax={next} stopLogit={logits[OpenTail.Stingray.Audio.Xtts.XttsGptEmbeddings.AudioStopToken]:F3} topLogit={logits[next]:F3}");
             var nextEmb = embWeights.EmbedSingleMel(next, step + 1);
-            lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, nextEmb).ToArray();
+            lastHidden = OpenTail.Stingray.Audio.Xtts.XttsGptTrunk.Step(trunkWeights, cache, nextEmb);
         }
 
         if (!stopped)

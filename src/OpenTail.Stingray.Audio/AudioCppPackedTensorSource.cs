@@ -59,7 +59,7 @@ public class AudioCppPackedTensorSource
 
     /// <summary>A matrix for a network that runs step by step: in 8 bits when the file has it so, otherwise as floats.</summary>
     public Primitives.DenseMatrix GetStepMatrix(string realName, int outDim, int inDim) => GetRawInfo(realName).DType == DType.Q8_0 && inDim % 32 == 0
-        ? Primitives.DenseMatrix.FromQ8(GetRawBytes(realName), outDim, inDim)
+        ? Primitives.DenseMatrix.FromStored(GetRawBytes(realName), DType.Q8_0, outDim, inDim)
         : Primitives.DenseMatrix.Create(GetTensor(realName), outDim, inDim, Primitives.DensePrecision.Float32);
 
     public bool HasTensor(string realName) => _byRealName.ContainsKey(realName);

@@ -31,27 +31,26 @@ public static class BarkArchitecture
 /// checkpoint. Sampling and the generation loop are later stages.
 /// </para>
 /// <para>
-/// Precision: when the opt-in Q8 path is on (see <see cref="Q8EnvironmentVariable"/>), the block projections and the head
-/// are stored as Q8_0 blocks at load time. Decode steps run them through <see cref="MultiTokenMatVec"/> (one row, the per-token
-/// kernel), a prompt through <see cref="DenseMatrix.ApplyRows"/>. The token and position embeddings, the LayerNorms and the fine model
-/// stay float32. Off, every matrix stays float32 and decode uses managed row dot products (see <see cref="DenseMatrix.Apply"/>).
+/// Precision of the layers' matrices and the head (<see cref="Q8EnvironmentVariable"/>): a step reads all of them, so its time goes with their size. Float32 is the default: over 32 clips
+/// each (2027-01-01) Whisper base read 30 of them back word for word, 28 in Q8_0 and 25 in bfloat16, with 4.31, 4.17 and 4.22 of 5 for predicted naturalness. That bfloat16 is worse than
+/// Q8_0 there says how much of it is chance, but it was not shown to be as good. The embeddings, the LayerNorms and the fine model always stay float32.
 /// </para>
 /// </summary>
 public sealed class BarkCausalGpt
 {
-    /// <summary>Environment switch for the opt-in Q8_0 path: <c>1</c> means on; unset or any other value means float32.</summary>
+    /// <summary>Environment switch for the precision: <c>1</c> means Q8_0, <c>16</c> bfloat16; unset or any other value means float32.</summary>
     public const string Q8EnvironmentVariable = "STINGRAY_TTS_BARK_Q8";
 
     private readonly float[] _tokenEmbed;     // [vocabIn * 768]
     private readonly float[] _positionEmbed;  // [1024 * 768]
-    private readonly BarkBlock[] _blocks;
+    private readonly Gpt2Network _layers;
     private readonly float[] _finalNormWeight;
     private readonly DenseMatrix _head;       // [vocabOut * 768]
     private readonly int _vocabIn;
     private readonly int _vocabOut;
 
-    /// <summary>True when the block projections and the head are stored as Q8_0 (see the class remarks).</summary>
-    public bool Quantized => _head.Precision == DensePrecision.Q8;
+    /// <summary>How the block projections and the head are stored (see the class remarks).</summary>
+    public DensePrecision Precision => _head.Precision;
 
     /// <summary>One sequence: how far it is, and each layer's keys and values.</summary>
     public sealed class State
@@ -60,11 +59,11 @@ public sealed class BarkCausalGpt
         public required HeadKvCache[] Layers;
     }
 
-    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, BarkBlock[] blocks, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
+    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, Gpt2Network layers, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
     {
         _tokenEmbed = tokenEmbed;
         _positionEmbed = positionEmbed;
-        _blocks = blocks;
+        _layers = layers;
         _finalNormWeight = finalNorm;
         _head = head;
         _vocabIn = vocabIn;
@@ -73,61 +72,29 @@ public sealed class BarkCausalGpt
 
     /// <summary>
     /// Loads a causal stage. <paramref name="prefix"/> is the checkpoint prefix (<c>semantic.</c> or <c>coarse_acoustics.</c>).
-    /// <paramref name="quantizeQ8"/> selects the precision (see the class remarks); null reads <see cref="Q8EnvironmentVariable"/>
-    /// once, here; the default is float32. Throws <see cref="InvalidDataException"/> on a missing tensor or a wrong length.
+    /// <paramref name="precision"/> is that of the projections and the head (see the class remarks); null reads <see cref="Q8EnvironmentVariable"/>
+    /// once, here. Throws <see cref="InvalidDataException"/> on a missing tensor or a wrong length.
     /// </summary>
-    public static BarkCausalGpt Load(Func<string, float[]> read, Func<string, bool> contains, string prefix, int vocabIn, int vocabOut, bool? quantizeQ8 = null)
+    public static BarkCausalGpt Load(Func<string, float[]> read, Func<string, bool> contains, string prefix, int vocabIn, int vocabOut, DensePrecision? precision = null)
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int D = BarkArchitecture.Hidden;
-        // Opt-in (orchestrator decision, 2026-12-19): the Q8 coarse golden has one argmax flip at a reference margin of 0.095,
-        // past the 0.05 near-tie bound, so the default stays F32. STINGRAY_TTS_BARK_Q8=1 turns Q8 on (about 1.5x faster).
-        bool q8 = quantizeQ8 ?? Environment.GetEnvironmentVariable(Q8EnvironmentVariable) == "1";
+        DensePrecision stored = precision ?? DenseMatrix.PrecisionFrom(Q8EnvironmentVariable, DensePrecision.Float32);
 
-        float[] Need(string name, int length)
-        {
-            if (!contains(name)) throw new InvalidDataException($"Bark checkpoint is missing tensor '{name}'.");
-            float[] v = read(name);
-            if (v.Length != length) throw new InvalidDataException($"Bark tensor '{name}' has {v.Length} values; expected {length}.");
-            return v;
-        }
-
-        DensePrecision precision = q8 ? DensePrecision.Q8 : DensePrecision.Float32;
-        DenseMatrix Weight(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, precision);
-
-        var blocks = new BarkBlock[BarkArchitecture.Layers];
-        for (int l = 0; l < blocks.Length; l++)
-        {
-            string p = $"{prefix}layers.{l}.";
-            blocks[l] = new BarkBlock
-            {
-                Norm1 = Need(p + "layernorm_1.weight", D),
-                Norm2 = Need(p + "layernorm_2.weight", D),
-                AttProj = Weight(p + "attn.att_proj.weight", 3 * D, D),
-                OutProj = Weight(p + "attn.out_proj.weight", D, D),
-                MlpIn = Weight(p + "mlp.in_proj.weight", BarkArchitecture.MlpHidden, D),
-                MlpOut = Weight(p + "mlp.out_proj.weight", D, BarkArchitecture.MlpHidden),
-            };
-        }
-
+        var weights = new BarkWeights(read, contains, prefix);
         return new BarkCausalGpt(
-            tokenEmbed: Need(prefix + "input_embeds_layer.weight", vocabIn * D),
-            positionEmbed: Need(prefix + "position_embeds_layer.weight", BarkArchitecture.BlockSize * D),
-            blocks: blocks,
-            finalNorm: Need(prefix + "layernorm_final.weight", D),
-            head: Weight(prefix + "lm_head.weight", vocabOut, D),
+            tokenEmbed: weights.Read("input_embeds_layer.weight", vocabIn * D),
+            positionEmbed: weights.Read("position_embeds_layer.weight", BarkArchitecture.BlockSize * D),
+            layers: weights.Layers(stored, normBias: false),
+            finalNorm: weights.Read("layernorm_final.weight", D),
+            head: weights.Matrix("lm_head.weight", vocabOut, D, stored),
             vocabIn: vocabIn,
             vocabOut: vocabOut);
     }
 
     /// <summary>A fresh cache for one sequence.</summary>
-    public State NewState()
-    {
-        var layers = new HeadKvCache[BarkArchitecture.Layers];
-        for (int l = 0; l < layers.Length; l++) layers[l] = new HeadKvCache(BarkArchitecture.Heads, BarkArchitecture.HeadDim, BarkArchitecture.BlockSize);
-        return new State { Position = 0, Layers = layers };
-    }
+    public State NewState() => new() { Position = 0, Layers = _layers.NewCache(BarkArchitecture.BlockSize) };
 
     /// <summary>
     /// One position: feeds <paramref name="token"/> at the next position and returns the logits over the output vocabulary, or over <paramref name="outputs"/> of it.
@@ -151,29 +118,11 @@ public sealed class BarkCausalGpt
         if (tokenEmbedding.Length != BarkArchitecture.Hidden) throw new ArgumentException("Embedding must be 768 wide.", nameof(tokenEmbedding));
         if (st.Position >= BarkArchitecture.BlockSize) throw new InvalidOperationException("Bark sequence is past the block size (1024).");
 
-        using var writing = SimdKernels.ForWriting();
         const int D = BarkArchitecture.Hidden;
         int pos = st.Position;
         var x = new float[D];
         TensorPrimitives.Add(tokenEmbedding, _positionEmbed.AsSpan(pos * D, D), x);
-
-        for (int l = 0; l < _blocks.Length; l++)
-        {
-            BarkBlock b = _blocks[l];
-            var h = LayerNorm(x, b.Norm1);
-            var qkv = b.AttProj.Apply(h);
-            st.Layers[l].Append(qkv.AsSpan(D, D), qkv.AsSpan(2 * D, D));
-            var merged = st.Layers[l].Attend(qkv);
-            var attnOut = b.OutProj.Apply(merged);
-            TensorPrimitives.Add(x, attnOut, x);
-
-            var h2 = LayerNorm(x, b.Norm2);
-            var mlp = b.MlpIn.Apply(h2);
-            ErfGelu.InPlace(mlp);
-            var mlpOut = b.MlpOut.Apply(mlp);
-            TensorPrimitives.Add(x, mlpOut, x);
-        }
-
+        _layers.Step(x, st.Layers);
         st.Position = pos + 1;
         var final = LayerNorm(x, _finalNormWeight);
         return _head.Apply(final, outputs ?? Range.All);
@@ -212,7 +161,7 @@ public sealed class BarkCausalGpt
 
         var x = new float[len * D];
         TensorPrimitives.Add(embeddings, _positionEmbed.AsSpan(0, x.Length), x);
-        x = BarkBlocks.Run(_blocks, x, len, from: len - 1, st.Layers);
+        x = _layers.Run(x, len, from: len - 1, st.Layers);
 
         st.Position = len;
         return _head.Apply(LayerNorm(x, _finalNormWeight), outputs ?? Range.All);
@@ -222,7 +171,7 @@ public sealed class BarkCausalGpt
     internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight)
     {
         var y = new float[x.Length];
-        BarkBlocks.LayerNorm(x, weight, default, y);
+        Gpt2Network.Norm(x, weight, default, y);
         return y;
     }
 }

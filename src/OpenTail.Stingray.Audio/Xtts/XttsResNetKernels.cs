@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 
 namespace OpenTail.Stingray.Audio.Xtts;
 
@@ -12,48 +13,6 @@ namespace OpenTail.Stingray.Audio.Xtts;
 /// </summary>
 public static class XttsResNetKernels
 {
-    /// <summary>Real Conv2d, channel-first [inCh,H,W], "same"-ish padding=1 (matches every real conv in this network: kernel=3,pad=1 or kernel=1,pad=0), configurable stride. `bias` is optional -- most convs in this network are `bias=False` (pass null), but the real stem `conv1` (unlike every `SEBasicBlock` conv) DOES have a bias term, easy to miss since it's the one exception.</summary>
-    public static float[] Conv2d(float[] input, int inCh, int h, int w, float[] weight, int outCh, int kernel, int stride, int pad, out int outH, out int outW, float[]? bias = null)
-    {
-        outH = (h + 2 * pad - kernel) / stride + 1;
-        outW = (w + 2 * pad - kernel) / stride + 1;
-        int outHLocal = outH, outWLocal = outW;
-        var output = new float[outCh * outHLocal * outWLocal];
-
-        Parallel.For(0, outCh, oc =>
-        {
-            int wOcBase = oc * inCh * kernel * kernel;
-            float b = bias?[oc] ?? 0f;
-            for (int oy = 0; oy < outHLocal; oy++)
-            {
-                for (int ox = 0; ox < outWLocal; ox++)
-                {
-                    float sum = b;
-                    for (int ic = 0; ic < inCh; ic++)
-                    {
-                        int inBase = ic * h * w;
-                        int wIcBase = wOcBase + ic * kernel * kernel;
-                        for (int ky = 0; ky < kernel; ky++)
-                        {
-                            int iy = oy * stride - pad + ky;
-                            if ((uint)iy >= (uint)h) continue;
-                            int rowBase = inBase + iy * w;
-                            int wRowBase = wIcBase + ky * kernel;
-                            for (int kx = 0; kx < kernel; kx++)
-                            {
-                                int ix = ox * stride - pad + kx;
-                                if ((uint)ix >= (uint)w) continue;
-                                sum += input[rowBase + ix] * weight[wRowBase + kx];
-                            }
-                        }
-                    }
-                    output[(oc * outHLocal + oy) * outWLocal + ox] = sum;
-                }
-            }
-        });
-
-        return output;
-    }
 
     /// <summary>Real BatchNorm2d, inference mode: `(x-runningMean)/sqrt(runningVar+eps)*weight+bias`, per channel, broadcast over H,W.</summary>
     public static void BatchNorm2dInPlace(float[] x, int ch, int h, int w, float[] weight, float[] bias, float[] runningMean, float[] runningVar, float eps = 1e-5f)
@@ -65,26 +24,19 @@ public static class XttsResNetKernels
             float scale = weight[c] * invStd;
             float shift = bias[c] - runningMean[c] * scale;
             int baseIdx = c * hw;
-            for (int i = 0; i < hw; i++) x[baseIdx + i] = x[baseIdx + i] * scale + shift;
+            var values = x.AsSpan(baseIdx, hw);
+            TensorPrimitives.Multiply(values, scale, values);
+            TensorPrimitives.Add(values, shift, values);
         }
     }
 
     /// <summary>Real BatchNorm1d, inference mode, channel-first [ch,T].</summary>
-    public static void BatchNorm1dInPlace(float[] x, int ch, int t, float[] weight, float[] bias, float[] runningMean, float[] runningVar, float eps = 1e-5f)
-    {
-        for (int c = 0; c < ch; c++)
-        {
-            float invStd = 1f / MathF.Sqrt(runningVar[c] + eps);
-            float scale = weight[c] * invStd;
-            float shift = bias[c] - runningMean[c] * scale;
-            int baseIdx = c * t;
-            for (int i = 0; i < t; i++) x[baseIdx + i] = x[baseIdx + i] * scale + shift;
-        }
-    }
+    public static void BatchNorm1dInPlace(float[] x, int ch, int t, float[] weight, float[] bias, float[] runningMean, float[] runningVar, float eps = 1e-5f) =>
+        BatchNorm2dInPlace(x, ch, 1, t, weight, bias, runningMean, runningVar, eps);
 
     public static void ReluInPlace(float[] x)
     {
-        for (int i = 0; i < x.Length; i++) if (x[i] < 0f) x[i] = 0f;
+        TensorPrimitives.Max(x, 0f, x);
     }
 
     /// <summary>Real `SELayer`: global-average-pool (over H,W) -> FC(ch->ch/r) -> ReLU -> FC(ch/r->ch) -> Sigmoid -> channel-wise rescale.</summary>
@@ -123,7 +75,7 @@ public static class XttsResNetKernels
         {
             float g = gate[c];
             int baseIdx = c * hw;
-            for (int i = 0; i < hw; i++) output[baseIdx + i] = x[baseIdx + i] * g;
+            TensorPrimitives.Multiply(x.AsSpan(baseIdx, hw), g, output.AsSpan(baseIdx, hw));
         }
         return output;
     }

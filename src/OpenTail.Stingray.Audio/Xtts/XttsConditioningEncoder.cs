@@ -1,3 +1,6 @@
+using System.Numerics.Tensors;
+using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Xtts;
 
@@ -23,19 +26,12 @@ public static class XttsConditioningEncoder
         // (cross-attention is naturally expressed per-token), then transpose the final [32,1024]
         // output BACK to channel-first [1024, 32] to match this codebase's usual convention
         // (matches the real reference's own `conds.permute(0, 2, 1)).transpose(1, 2)` round trip).
-        var hTokenMajor = new float[t * XttsConditioningWeights.ModelDim];
-        for (int c = 0; c < XttsConditioningWeights.ModelDim; c++)
-            for (int ti = 0; ti < t; ti++)
-                hTokenMajor[ti * XttsConditioningWeights.ModelDim + c] = h[c * t + ti];
+        float[] hTokenMajor = VitsAttentionKernels.Transpose(h, XttsConditioningWeights.ModelDim, t);
 
         var latents = PerceiverResamplerForward(w, hTokenMajor, t);
 
         int numLatents = XttsConditioningWeights.PerceiverNumLatents;
-        var latentsChannelFirst = new float[XttsConditioningWeights.ModelDim * numLatents];
-        for (int li = 0; li < numLatents; li++)
-            for (int c = 0; c < XttsConditioningWeights.ModelDim; c++)
-                latentsChannelFirst[c * numLatents + li] = latents[li * XttsConditioningWeights.ModelDim + c];
-        return latentsChannelFirst;
+        return VitsAttentionKernels.Transpose(latents, numLatents, XttsConditioningWeights.ModelDim);
     }
 
     /// <summary>Real `AttentionBlock`: GroupNorm(32) -> qkv conv1x1 -> self-attn (16 heads, no mask) -> proj_out conv1x1, residual added to the NORMALIZED input (`tortoise_norm=False`).</summary>
@@ -44,55 +40,30 @@ public static class XttsConditioningEncoder
         int ch = XttsConditioningWeights.ModelDim;
         var xNorm = GroupNorm32(x, ch, t, bw.NormWeight, bw.NormBias);
 
-        var qkv = VitsAttentionKernels.Conv1x1(xNorm, ch, t, bw.QkvWeight, bw.QkvBias, 3 * ch);
-        var attnOut = QkvSelfAttention(qkv, t, ch, XttsConditioningWeights.EncoderHeads);
-        var projOut = VitsAttentionKernels.Conv1x1(attnOut, ch, t, bw.ProjOutWeight, bw.ProjOutBias, ch);
+        float[] qkv = VitsAttentionKernels.LinearRows(VitsAttentionKernels.Transpose(xNorm, ch, t), ch, t, bw.QkvWeight, bw.QkvBias, 3 * ch);
+        float[] attended = QkvSelfAttention(qkv, t, ch, XttsConditioningWeights.EncoderHeads);
+        float[] projOut = VitsAttentionKernels.Transpose(VitsAttentionKernels.LinearRows(attended, ch, t, bw.ProjOutWeight, bw.ProjOutBias, ch), t, ch);
 
         var output = new float[ch * t];
-        for (int i = 0; i < output.Length; i++) output[i] = xNorm[i] + projOut[i];
+        TensorPrimitives.Add(xNorm, projOut, output);
         return output;
     }
 
-    /// <summary>Real `QKVAttentionLegacy`: qkv is channel-first [3*heads*headDim, T] (q/k/v concatenated along the channel dim, THEN split per-head); scale = 1/sqrt(sqrt(headDim)) applied to both q and k (equivalent to the usual 1/sqrt(headDim) total). No causal mask.</summary>
+    /// <summary>
+    /// Self-attention over all rows. In <paramref name="qkv"/>, [t, 3 * ch], each head has its own query, key and value side by side (`qkv.reshape(bs * heads, ch * 3, length)`), not all
+    /// queries first. The reference multiplies query and key by 1 / sqrt(sqrt(headDim)) each, which is the usual scale.
+    /// </summary>
     private static float[] QkvSelfAttention(float[] qkv, int t, int ch, int heads)
     {
         int headDim = ch / heads;
-        float scale = 1f / MathF.Sqrt(MathF.Sqrt(headDim));
-        var context = new float[ch * t];
-
-        // Real reshape: qkv.reshape(B*heads, 3*headDim, T).split(headDim, dim=1) -- i.e. for a
-        // given head h, its q/k/v rows are qkv[h*3*headDim : h*3*headDim+headDim] (q),
-        // [+headDim:+2*headDim] (k), [+2*headDim:+3*headDim] (v) -- NOT q-block/k-block/v-block
-        // each spanning all heads (that would be the OTHER common QKV layout, this one interleaves
-        // per-head instead -- confirmed from the real `.reshape(bs*heads, ch*3, length)` shape math).
-        for (int h = 0; h < heads; h++)
+        float[] sorted = new float[qkv.Length], output = new float[t * ch];
+        for (int i = 0; i < t * 3 * ch; i += headDim)
         {
-            int qOff = h * 3 * headDim;
-            int kOff = qOff + headDim;
-            int vOff = qOff + 2 * headDim;
-
-            var scores = new float[t];
-            for (int i = 0; i < t; i++)
-            {
-                for (int j = 0; j < t; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++)
-                        dot += (qkv[(qOff + d) * t + i] * scale) * (qkv[(kOff + d) * t + j] * scale);
-                    scores[j] = dot;
-                }
-                VitsAttentionKernels.SoftmaxInPlace(scores);
-
-                for (int j = 0; j < t; j++)
-                {
-                    float p = scores[j];
-                    for (int d = 0; d < headDim; d++)
-                        context[(h * headDim + d) * t + i] += p * qkv[(vOff + d) * t + j];
-                }
-            }
+            int row = i / (3 * ch), block = i % (3 * ch) / headDim, head = block / 3, part = block % 3;
+            qkv.AsSpan(i, headDim).CopyTo(sorted.AsSpan(row * 3 * ch + part * ch + head * headDim));
         }
-
-        return context;
+        PackedAttention.Run(sorted, sorted.AsSpan(ch), sorted.AsSpan(2 * ch), output, t, t, heads, headDim, stride: 3 * ch);
+        return output;
     }
 
     /// <summary>Real GroupNorm(32 groups, channel-first [C,T]): normalize each group (C/32 consecutive channels) jointly across (channels-in-group x T), then per-channel affine.</summary>
@@ -153,43 +124,23 @@ public static class XttsConditioningEncoder
         int heads = XttsConditioningWeights.PerceiverHeads;
         int headDim = XttsConditioningWeights.PerceiverDimHead;
         int dimInner = heads * headDim; // 512
-        float scale = 1f / MathF.Sqrt(headDim);
-
         int kvLen = numLatents + contextT;
         var kvInput = new float[kvLen * dim];
         Array.Copy(latents, 0, kvInput, 0, latents.Length);
         Array.Copy(context, 0, kvInput, latents.Length, context.Length);
 
-        var q = LinearTokenMajor(latents, numLatents, dim, lw.ToQWeight, null, dimInner);
-        var kv = LinearTokenMajor(kvInput, kvLen, dim, lw.ToKvWeight, null, 2 * dimInner);
+        var q = VitsAttentionKernels.LinearRows(latents, dim, numLatents, lw.ToQWeight, null, dimInner);
+        var kv = VitsAttentionKernels.LinearRows(kvInput, dim, kvLen, lw.ToKvWeight, null, 2 * dimInner);
 
-        var output = new float[numLatents * dimInner];
-        var scores = new float[kvLen];
-        for (int h = 0; h < heads; h++)
+        float[] k = new float[kvLen * dimInner], v = new float[kvLen * dimInner], output = new float[numLatents * dimInner];
+        for (int i = 0; i < kvLen; i++)
         {
-            int hOff = h * headDim;
-            for (int i = 0; i < numLatents; i++)
-            {
-                for (int j = 0; j < kvLen; j++)
-                {
-                    float dot = 0f;
-                    for (int d = 0; d < headDim; d++)
-                        dot += q[i * dimInner + hOff + d] * kv[j * 2 * dimInner + hOff + d];
-                    scores[j] = dot * scale;
-                }
-                VitsAttentionKernels.SoftmaxInPlace(scores);
-
-                for (int j = 0; j < kvLen; j++)
-                {
-                    float p = scores[j];
-                    int vBase = j * 2 * dimInner + dimInner + hOff;
-                    for (int d = 0; d < headDim; d++)
-                        output[i * dimInner + hOff + d] += p * kv[vBase + d];
-                }
-            }
+            kv.AsSpan(i * 2 * dimInner, dimInner).CopyTo(k.AsSpan(i * dimInner));
+            kv.AsSpan((i * 2 + 1) * dimInner, dimInner).CopyTo(v.AsSpan(i * dimInner));
         }
+        PackedAttention.Run(q, k, v, output, numLatents, kvLen, heads, headDim);
 
-        return LinearTokenMajor(output, numLatents, dimInner, lw.ToOutWeight, null, dim);
+        return VitsAttentionKernels.LinearRows(output, dimInner, numLatents, lw.ToOutWeight, null, dim);
     }
 
     /// <summary>Real GEGLU FeedForward: Linear(dim->2*inner) -> split -> x*GELU(gates) -> Linear(inner->dim). GELU here is the real erf-based GELU (PyTorch's `F.gelu` default, NOT the tanh approximation the GPT2 trunk's MLP uses).</summary>
@@ -198,7 +149,7 @@ public static class XttsConditioningEncoder
         int dim = XttsConditioningWeights.ModelDim;
         int inner = XttsConditioningWeights.PerceiverFfnInner;
 
-        var h = LinearTokenMajor(x, numTokens, dim, lw.Ffn0Weight, lw.Ffn0Bias, 2 * inner);
+        var h = VitsAttentionKernels.LinearRows(x, dim, numTokens, lw.Ffn0Weight, lw.Ffn0Bias, 2 * inner);
         var gated = new float[numTokens * inner];
         for (int ti = 0; ti < numTokens; ti++)
         {
@@ -207,26 +158,7 @@ public static class XttsConditioningEncoder
             for (int d = 0; d < inner; d++)
                 gated[outBase + d] = h[rowBase + d] * Cpu.ErfGelu.Apply(h[rowBase + inner + d]);
         }
-        return LinearTokenMajor(gated, numTokens, inner, lw.Ffn2Weight, lw.Ffn2Bias, dim);
-    }
-
-    /// <summary>Token-major Linear: input [T,inDim] row-major, weight [outDim,inDim] row-major (this codebase's usual convention), optional bias.</summary>
-    private static float[] LinearTokenMajor(float[] input, int numTokens, int inDim, float[] weight, float[]? bias, int outDim)
-    {
-        var output = new float[numTokens * outDim];
-        Parallel.For(0, numTokens, ti =>
-        {
-            int inBase = ti * inDim;
-            int outBase = ti * outDim;
-            var inputSpan = input.AsSpan(inBase, inDim);
-            for (int o = 0; o < outDim; o++)
-            {
-                float sum = bias?[o] ?? 0f;
-                sum += System.Numerics.Tensors.TensorPrimitives.Dot(inputSpan, weight.AsSpan(o * inDim, inDim));
-                output[outBase + o] = sum;
-            }
-        });
-        return output;
+        return VitsAttentionKernels.LinearRows(gated, inner, numTokens, lw.Ffn2Weight, lw.Ffn2Bias, dim);
     }
 
     private static float[] RmsNormTokenMajor(float[] x, int numTokens, int dim, float[] gamma)

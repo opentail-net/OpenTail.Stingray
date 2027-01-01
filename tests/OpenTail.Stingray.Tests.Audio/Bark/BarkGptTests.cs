@@ -81,7 +81,7 @@ public sealed class BarkGptTests
         var tensors = TorchCheckpointReader.Read(path!);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
             prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: BarkArchitecture.SemanticOutputVocab,
-            quantizeQ8: false);
+            precision: DensePrecision.Float32);
         int[] tokens = Enumerable.Range(0, 40).Select(i => (i * 977 + 13) % 10000).ToArray();
 
         var stepped = gpt.NewState();
@@ -117,8 +117,8 @@ public sealed class BarkGptTests
         var tensors = TorchCheckpointReader.Read(path!);
         var gpt = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
             prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: BarkArchitecture.SemanticOutputVocab,
-            quantizeQ8: true);
-        Assert.True(gpt.Quantized);
+            precision: DensePrecision.Q8);
+        Assert.Equal(DensePrecision.Q8, gpt.Precision);
         int[] tokens = Enumerable.Range(0, 40).Select(i => (i * 977 + 13) % 10000).ToArray();
 
         var stepped = gpt.NewState();
@@ -131,7 +131,7 @@ public sealed class BarkGptTests
 
         var floats = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
             prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: BarkArchitecture.SemanticOutputVocab,
-            quantizeQ8: false);
+            precision: DensePrecision.Float32);
         var exact = floats.NewState();
         floats.Prefill(floats.TokenEmbeddings(tokens), exact);
         double stepError = FirstLayerError(stepped, exact), prefillError = FirstLayerError(prefilled, exact);

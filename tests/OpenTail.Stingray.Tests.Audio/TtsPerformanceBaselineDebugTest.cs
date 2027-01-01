@@ -249,7 +249,7 @@ public sealed class TtsPerformanceBaselineDebugTest : HeavyTestBase
     [Fact]
     public void Baseline_Xtts()
     {
-        string? checkpointDir = FindRepoFile("models/xtts-v2/model.safetensors") is { } p ? Path.GetDirectoryName(p) : null;
+        string? checkpointDir = XttsCheckpoint.Folder;
         // The old local-only reference sample was deleted; fall back to the audio.cpp a.wav.
         string? refWav = FindRepoFile("docs/audio-samples/fishspeech-lunch-REFERENCE.wav") ?? FindRepoFile("examples/audio.cpp/assets/resources/a.wav");
         Assert.SkipUnless(checkpointDir != null && refWav != null, "XTTS checkpoint or reference audio not found");
@@ -295,7 +295,7 @@ public sealed class TtsPerformanceBaselineDebugTest : HeavyTestBase
     [Fact]
     public async Task Streaming_Xtts()
     {
-        string? checkpointDir = FindRepoFile("models/xtts-v2/model.safetensors") is { } p ? Path.GetDirectoryName(p) : null;
+        string? checkpointDir = XttsCheckpoint.Folder;
         // The old local-only reference sample was deleted; fall back to the audio.cpp a.wav.
         string? refWav = FindRepoFile("docs/audio-samples/fishspeech-lunch-REFERENCE.wav") ?? FindRepoFile("examples/audio.cpp/assets/resources/a.wav");
         Assert.SkipUnless(checkpointDir != null && refWav != null, "XTTS checkpoint or reference audio not found");

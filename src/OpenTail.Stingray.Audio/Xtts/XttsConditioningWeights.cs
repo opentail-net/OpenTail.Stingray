@@ -33,7 +33,7 @@ public sealed class XttsConditioningWeights
     public XttsPerceiverLayerWeights[] PerceiverLayers { get; } = new XttsPerceiverLayerWeights[PerceiverDepth];
     public float[] PerceiverNormGamma { get; } // final RMSNorm
 
-    public XttsConditioningWeights(SafetensorsLoader loader)
+    public XttsConditioningWeights(IWeightLoader loader)
     {
         EncoderInitWeight = loader.ReadF32("gpt.conditioning_encoder.init.weight");
         EncoderInitBias = loader.ReadF32("gpt.conditioning_encoder.init.bias");
@@ -57,7 +57,7 @@ public sealed class XttsAttentionBlockWeights
     public float[] ProjOutWeight { get; } // conv1x1, 1024 -> 1024
     public float[] ProjOutBias { get; }
 
-    public XttsAttentionBlockWeights(SafetensorsLoader loader, string prefix)
+    public XttsAttentionBlockWeights(IWeightLoader loader, string prefix)
     {
         NormWeight = loader.ReadF32($"{prefix}.norm.weight");
         NormBias = loader.ReadF32($"{prefix}.norm.bias");
@@ -80,7 +80,7 @@ public sealed class XttsPerceiverLayerWeights
     public float[] Ffn2Weight { get; } // 2730 -> 1024
     public float[] Ffn2Bias { get; }
 
-    public XttsPerceiverLayerWeights(SafetensorsLoader loader, string prefix)
+    public XttsPerceiverLayerWeights(IWeightLoader loader, string prefix)
     {
         ToQWeight = loader.ReadF32($"{prefix}.0.to_q.weight");
         ToKvWeight = loader.ReadF32($"{prefix}.0.to_kv.weight");

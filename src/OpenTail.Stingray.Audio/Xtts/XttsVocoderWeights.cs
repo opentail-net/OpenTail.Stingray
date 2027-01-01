@@ -50,7 +50,7 @@ public sealed class XttsVocoderWeights
 
     public float[] ConvPostWeight { get; } // plain, NO bias (conv_post_bias=False)
 
-    public XttsVocoderWeights(SafetensorsLoader loader, string prefix)
+    public XttsVocoderWeights(IWeightLoader loader, string prefix)
     {
         ConvPreWeight = loader.ReadF32($"{prefix}.conv_pre.weight");
         ConvPreBias = loader.ReadF32($"{prefix}.conv_pre.bias");
@@ -79,12 +79,11 @@ public sealed class XttsVocoderWeights
     }
 
     /// <summary>Real `nn.utils.parametrizations.weight_norm` fold: `weight = original0[outCh] * original1[outCh,:,:] / ||original1[outCh,:,:]||_2` (dim=0 default) -- same math already used in `CosyVoiceHiftWeights.GetFoldedConvWeight`.</summary>
-    internal static float[] FoldConvWeight(SafetensorsLoader loader, string prefix)
+    internal static float[] FoldConvWeight(IWeightLoader loader, string prefix)
     {
         var g = loader.ReadF32($"{prefix}.parametrizations.weight.original0");
         var v = loader.ReadF32($"{prefix}.parametrizations.weight.original1");
-        int[] vShape = loader.GetShape($"{prefix}.parametrizations.weight.original1");
-        int outCh = vShape[0];
+        int outCh = g.Length;
         int perChannel = v.Length / outCh;
 
         var folded = new float[v.Length];
@@ -109,7 +108,7 @@ public sealed class XttsVocResBlockWeights
     public float[][] Convs2Weight { get; } = new float[3][];
     public float[][] Convs2Bias { get; } = new float[3][];
 
-    public XttsVocResBlockWeights(SafetensorsLoader loader, string prefix)
+    public XttsVocResBlockWeights(IWeightLoader loader, string prefix)
     {
         for (int i = 0; i < 3; i++)
         {

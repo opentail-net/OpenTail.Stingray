@@ -18,7 +18,8 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | VoxCPM2, Q8_0 | 2.5 to 2.9 | 3.04 and 3.03 | level, ours slightly ahead | audio.cpp | 12.6 s for 4.16 s, 13.1 s for 4.32 s |
 | Higgs Audio v3 4B, Q8_0 | 2.89 | 3.06 and 3.16 | level, ours slightly ahead | audio.cpp | 12.2 s for 4.00 s, 12.9 s for 4.08 s |
 | MOSS Nano 100M, Q8_0 | **0.16 to 0.19** (2027-01-01; 0.49 to 0.55 that morning) | 0.20 to 0.24 | **ours, about 1.3 times** | audio.cpp | 12 runs, in turn with ours: 0.67 to 0.91 s for 3.20 to 3.84 s |
-| Bark Small | 4.07 and 4.52 (2027-01-01), full precision | 2.77 and 2.77, Q8_0 | **C++, 1.5 to 1.6 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
+| XTTS-v2, Q8_0 | **0.58 to 0.67** (2027-01-01; 2.56 and 2.88 that morning) | 0.88 to 0.94 | **ours, 1.3 to 1.6 times** | audio.cpp | 4 runs, in turn with ours: 3.0 and 3.3 s for 3.48 s, 3.6 and 3.6 s for 3.85 s |
+| Bark Small | **3.79 to 3.97** (2027-01-01; 4.07 to 4.77 that morning), full precision | 2.77 and 2.77, Q8_0 | **C++, about 1.4 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
 
 Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
 
@@ -52,16 +53,37 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
   - *Is it as good?* The sound stage gives the same samples for the same codes, to 0.000003 over 3.2 s and 0.00005 over 24 s. The networks' results move a little with the rounding, so a seed says the sentence differently than before. Twelve clips each (six seeds, both sentences), exact words by
     Whisper base: ours now 10, ours before 8, audio.cpp 11; by Whisper medium ours now 11. The test against audio.cpp's own first logits and token passes.
 - **Next (owner, 2027-01-01, top of the list): the same for the voices of the same shape.** Found by reading the code; nothing here is measured yet. For each: times and highest memory before and after, words checked, and a change stays only if it is measured faster.
-  - [ ] **XTTS-v2**: the same kind of network (GPT-2, step by step), all in floats, pool not kept awake. Its checkpoint was not found in the model folders.
-  - [ ] **Bark Small**: same kind and width; 8 bits exist but are off by default, pool not kept awake.
+  - [x] **XTTS-v2** (2027-01-01): 2.56 and 2.88 to **0.67 and 0.58 to 0.60**, highest memory 2.7 to 1.5 to 1.7 GB, loading 6.6 to 1.7 s. [Below](#xtts-v2).
+  - [x] **Bark Small** (2027-01-01): 4.58 to 4.77 to **3.79 to 3.97** in full precision, the sound files the same byte for byte, highest memory 4.2 to 3.3 GB; 8 bits 2.78 to 3.03 to 2.31 to 2.58. Neither 8 nor 16 bits
+    could be shown to speak as well, so full precision stays the default. [All of it](../../3-product-and-runtime/2026-12-18-bark-tts-plan.md#speed-pass-2027-01-01).
   - [x] **Kyutai** (2027-01-01): 2.66 to **2.16** and 2.68 to **2.33** s per second of speech, the sound files the same byte for byte, memory level at 6.1 to 6.2 GB.
     Its small network runs 32 times a frame and reads 2.7 GB for it, so the speed of the memory limits the rest. [Stages and the 8-bit mode](../../done/2026-12-18-kyutai-tts-plan.md#second-performance-pass-2027-01-01). No C++ time yet.
   - [ ] **Chatterbox Turbo**: matrices compressed already; pool not kept awake.
   - [ ] **VoxCPM2**: its residual network reads 8 bits in place; the step projection is in floats; pool not kept awake in either.
   - [ ] **MusicGen and AudioGen** (music and sounds, one shared network): floats, pool not kept awake. No checkpoint found in the model folders.
   - Not of this shape: Orpheus, NeuTTS, Qwen3-TTS, Higgs and VibeVoice write with the main engine, which does both already; Kokoro, Piper and MeloTTS do not write step by step.
-- **Bark Small.** Our own 8-bit mode (`STINGRAY_TTS_BARK_Q8=1`, off by default) takes 2.87 (34.5 s for 11.99 s, its second sentence missing) and 3.27 (16.8 s for 5.13 s), against 4.07 and 4.52 in full precision and CrispASR's 2.77.
-  CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
+- <a id="xtts-v2"></a>**XTTS-v2: now ahead.** Copying the Kokoro sample clip, processor, 8 threads; each row is the two sentences (seed 42, seed 1):
+
+    | | Seconds of work per second of speech | Highest memory |
+    |---|---|---|
+    | Ours, that morning | 2.56, 2.88 | 2.7 GB |
+    | Ours, Q8_0 (default now), two rounds | 0.67 and 0.67, 0.58 and 0.60 | 1.5 to 1.7 GB |
+    | Ours, bfloat16 (`STINGRAY_TTS_XTTS_Q8=16`), two rounds | 0.78 and 0.82, 0.78 and 0.78 | 2.0 GB |
+    | audio.cpp, its Q8_0 package, two rounds | 0.88 and 0.94, 0.92 and 0.94 | not measured |
+  - *What we changed:* (1) the GPT-2 that writes the sound codes is the one Bark uses (`Gpt2Network`): the prompt goes through at once, each head's keys and values lie together, the threads stay awake, the matrices are 8 bits; (2) the reference clip goes through the shared matrix, attention and convolution
+    kernels instead of loops over single values: 2.3 to 2.6 s became 0.53 s; (3) `model.pth` is read as it is, without the earlier conversion.
+  - *Stages now* (narration, Q8_0): the clip 0.53 s, the codes 1.56 s, the sound 0.81 s. A clip is read once as long as the program stays open.
+  - *Is 8 bits as good?* By the rule that Bark's formats failed: 32 clips each (two sentences, seeds 1 to 16).
+
+    | | Every word right (Whisper base) | Predicted naturalness (UTMOS, of 5) | Another first choice, of 301 steps | The same codes as sound |
+    |---|---|---|---|---|
+    | float32 | 31 of 32 | 4.05 | - | - |
+    | bfloat16 | 30 of 32 | 4.08 | 2, by at most 0.008 logits | 0.04 dB apart |
+    | Q8_0 | 31 of 32 | 4.04 | 1, by 0.009 logits | 0.16 dB apart |
+
+    audio.cpp's clips were read back word for word in 16 of 16 (seeds 1 to 8), with 4.15 for naturalness. The checks against the original (PyTorch) pass in every stage; float32 is within 0.0000013 of it.
+- **Bark Small: what is left is the precision.** CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 3.3 GB. In 8 bits (`STINGRAY_TTS_BARK_Q8=1`) ours takes 2.31 to 2.58 against its 2.77, but of 32 clips 28 had every word right, where full precision had 30.
+  CrispASR's words were wrong or missing in both of its clips.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
   7 s of loading, 11.2 to 12.7 s in all. From any other folder our own code runs: 0.6 s of loading, 5.9 to 6.6 s in all (CrispASR 8.0 to 9.9 s). The table has our own code.
 - **Orpheus, choice of device (done, 2027-01-01).** On this computer the processor is about 12% faster than the integrated graphics, which we used to choose by default. Now the processor is the default when the graphics chip shares its memory; `auto` and `--backend cpu` give the same file.

@@ -28,31 +28,4 @@ public sealed class BarkFastTests
             Assert.Equal(expected, BarkPipeline.SampleFrom(logits, Temperature, topK, new Random(round)));
         }
     }
-
-    /// <summary>Asking for the last rows only leaves work out of the last block, and must not change them.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Run_FromALaterRow_GivesTheSameRows(bool causal)
-    {
-        const int D = BarkArchitecture.Hidden, Rows = 40, From = 29;
-        var rng = new Random(4);
-        float[] Values(int n, float size) { var v = new float[n]; for (int i = 0; i < n; i++) v[i] = (float)(rng.NextDouble() - 0.5) * size; return v; }
-        DenseMatrix Matrix(int outDim, int inDim) => DenseMatrix.Create(Values(outDim * inDim, 0.1f), outDim, inDim, DensePrecision.Float32);
-        BarkBlock Block() => new()
-        {
-            Norm1 = Values(D, 2), Norm1Bias = Values(D, 1), Norm2 = Values(D, 2), Norm2Bias = Values(D, 1),
-            AttProj = Matrix(3 * D, D), OutProj = Matrix(D, D), MlpIn = Matrix(BarkArchitecture.MlpHidden, D), MlpOut = Matrix(D, BarkArchitecture.MlpHidden),
-        };
-        BarkBlock[] blocks = [Block(), Block()];
-        float[] x = Values(Rows * D, 2);
-        HeadKvCache[]? Cache() => causal ? [NewCache(), NewCache()] : null;
-
-        float[] all = BarkBlocks.Run(blocks, [.. x], Rows, 0, Cache());
-        float[] last = BarkBlocks.Run(blocks, [.. x], Rows, From, Cache());
-
-        for (int i = 0; i < (Rows - From) * D; i++) Assert.Equal(all[From * D + i], last[i], tolerance: 1e-4f);
-    }
-
-    private static HeadKvCache NewCache() => new(BarkArchitecture.Heads, BarkArchitecture.HeadDim);
 }

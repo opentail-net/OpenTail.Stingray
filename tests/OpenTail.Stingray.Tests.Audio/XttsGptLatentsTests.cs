@@ -25,8 +25,8 @@ public sealed class XttsGptLatentsTests : HeavyTestBase
     [Fact]
     public void ComputeLatents_RealWeights_MatchesGoldenOracle()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? melPath = FindRepoFile("scratch-llamacpp-ref/xtts_gpt_latents_golden_mel.txt");
         string? textIdsPath = FindRepoFile("scratch-llamacpp-ref/xtts_gpt_latents_golden_text_ids.txt");
         string? codesPath = FindRepoFile("scratch-llamacpp-ref/xtts_gpt_latents_golden_codes.txt");
@@ -34,7 +34,7 @@ public sealed class XttsGptLatentsTests : HeavyTestBase
         Assert.SkipUnless(melPath != null && textIdsPath != null && codesPath != null && outPath != null,
             "golden gpt_latents files not found (re-run scratch-llamacpp-ref/xtts_gpt_latents_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var condWeights = new XttsConditioningWeights(loader);
         var trunkWeights = new XttsGptWeights(loader);
         var embWeights = new XttsGptEmbeddings(loader);

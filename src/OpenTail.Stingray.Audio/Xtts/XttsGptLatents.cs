@@ -49,23 +49,15 @@ public static class XttsGptLatents
         Array.Copy(prefixTokenMajor, 0, fullTokenMajor, 0, prefixTokenMajor.Length);
         Array.Copy(melEmb, 0, fullTokenMajor, prefixTokenMajor.Length, melEmb.Length);
 
-        var channelFirst = new float[dim * totalT];
-        for (int ti = 0; ti < totalT; ti++)
-            for (int d = 0; d < dim; d++)
-                channelFirst[d * totalT + ti] = fullTokenMajor[ti * dim + d];
-
-        var trunkOut = XttsGptTrunk.Forward(trunkWeights, channelFirst, totalT); // includes ln_f, channel-first [dim, totalT]
+        float[] trunkOut = XttsGptTrunk.Forward(trunkWeights, fullTokenMajor, totalT); // includes ln_f
 
         // Real `get_logits`: enc = final_norm(trunk_output[offset:]); return enc[-melLen:] --
         // apply the SEPARATE gpt.final_norm (the same one MelLogits/TextLogits use) to just the
         // mel positions, position by position.
         var latents = new float[dim * melLen];
-        var posBuffer = new float[dim];
         for (int mi = 0; mi < melLen; mi++)
         {
-            int ti = prefixLen + mi;
-            for (int d = 0; d < dim; d++) posBuffer[d] = trunkOut[d * totalT + ti];
-            var normed = embWeights.FinalNormOnly(posBuffer);
+            var normed = embWeights.FinalNormOnly(trunkOut[((prefixLen + mi) * dim)..((prefixLen + mi + 1) * dim)]);
             for (int d = 0; d < dim; d++) latents[d * melLen + mi] = normed[d];
         }
 

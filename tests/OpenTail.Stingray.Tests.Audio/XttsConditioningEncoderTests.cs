@@ -23,13 +23,13 @@ public sealed class XttsConditioningEncoderTests : HeavyTestBase
     [Fact]
     public void Encode_RealWeights_MatchesGoldenOracle()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? melPath = FindRepoFile("scratch-llamacpp-ref/xtts_conditioning_golden_mel.txt");
         string? outPath = FindRepoFile("scratch-llamacpp-ref/xtts_conditioning_golden_output.txt");
         Assert.SkipUnless(melPath != null && outPath != null, "golden conditioning files not found (re-run scratch-llamacpp-ref/xtts_conditioning_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var weights = new XttsConditioningWeights(loader);
 
         // Golden mel is real PyTorch [1, 80, T] -- already channel-first, no transpose needed.
@@ -48,6 +48,6 @@ public sealed class XttsConditioningEncoderTests : HeavyTestBase
             Assert.False(float.IsInfinity(v), "conditioning output must not contain Infinity");
         }
         double cosine = Cosine(output, golden);
-        Assert.True(cosine > 0.99, $"conditioning output cosine {cosine} too low vs golden");
+        Assert.True(cosine > 0.999999, $"conditioning output cosine {cosine} too low vs golden");
     }
 }

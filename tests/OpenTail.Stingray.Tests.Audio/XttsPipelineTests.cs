@@ -15,9 +15,9 @@ public sealed class XttsPipelineTests : HeavyTestBase
     [Fact]
     public void Generate_RealWeightsRealReference_ProducesFiniteBoundedWaveform()
     {
-        string? checkpointDir = FindRepoFile("models/xtts-v2/model.safetensors") is { } p ? Path.GetDirectoryName(p) : null;
+        string? checkpointDir = XttsCheckpoint.Folder;
         Assert.SkipUnless(checkpointDir != null, "models/xtts-v2/ checkpoint not found");
-        string? refWav = FindRepoFile("docs/audio-samples/fishspeech-lunch-REFERENCE.wav");
+        string? refWav = FindRepoFile("docs/audio-samples/kokoro-af_heart-sample.wav");
         Assert.SkipUnless(refWav != null, "reference audio clip not found");
 
         var pipeline = XttsPipeline.Load(checkpointDir!);

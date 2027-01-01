@@ -154,15 +154,11 @@ Intelligibility (Whisper base, `stingray stt -m base`, seed 0, round 1 clips; sa
 
 Both are intelligible. The first word is wrong in each (dropped in F32, "Bach" in Q8).
 
-Status (2026-12-19): the Q8 default is on, and its coarse golden is not within bound (window 1). Open for the owner: keep the default
-with that gap, switch the default off (one line in `BarkCausalGpt.Load`), or change the bound. The bound is not changed here.
+Status (2027-01-01): Q8 is off unless asked for, and stays so: see [the speed pass of that day](#speed-pass-2027-01-01).
 
 ### Not done
 
-- Decode is memory-bound at about 19 ms per step in float32; Q8_0 weights (above) cut the bytes per step. The coarse stage is about
-  70% of the total, half of it prompt prefill. The prefill-to-step match under Q8 is not exact (see above), and the Q8 coarse golden
-  is open.
-- Semantic top-k still sorts the 10001 candidates each step (about 0.5 s per sentence). GELU uses the shared approximation (small).
+- The fine stage takes about 3 s for these sentences, nearly all of it matrix products in float32.
 - Speaker presets: wired 2026-12-19 (see B7b at the end).
 
 ## B7b. Speaker presets (voice history prompts), 2026-12-19
@@ -213,3 +209,32 @@ One line of 14 words with each speaker, seed 0, Whisper medium. "Pauses" is how 
 | 4 | exact | 51 dB | | 9 | exact | 45 dB |
 
 The time was 4.5 to 4.8 times the length of the speech, with other work running now and then. Not checked: other languages' speakers, and the owner's ear.
+
+## Speed pass (2027-01-01)
+
+The same changes as in MOSS Nano. Keys and values of each head lie next to each other (`HeadKvCache`), the heads are shared between the threads, which stay awake between the steps. A prompt goes through all
+layers at once, and its last layer works out only the rows that are needed; the fine stage skips the frames of a window that it does not use. The top 50 of 10,001 come from a queue instead of a sort. The
+layers are `Primitives/Gpt2Network.cs`, which XTTS-v2 uses too.
+
+Command line, `bark-small`, 8 threads, old and new in turn, the computer in use (seconds of work per second of speech, without loading):
+
+| Sentence, seed | Weights | Before | After | Highest memory |
+|---|---|---|---|---|
+| "The meeting starts at nine…", 42 | float32 (default) | 4.58 to 4.77 | **3.79 to 3.97** | 4.2 to 3.3 GB |
+| the same, 1 | float32 | 4.41 | **3.88** | the same |
+| the same, 42 | 8 bits (`STINGRAY_TTS_BARK_Q8=1`) | 2.78 to 3.03 | 2.31 to 2.58 | 3.35 to 2.14 GB |
+| the same, 42, later that day (slower computer) | 16 bits (`=16`, new) | float32 before: 5.09 | 3.36, beside 4.29 in float32 | 2.3 GB |
+
+The float32 files are the same byte for byte.
+
+**Which weights by default?** 32 clips each (two sentences, seeds 1 to 16, default speaker), read by Whisper base and scored by UTMOS. The rule was fixed before: a smaller format becomes the default with at
+most one exact clip fewer and at most 0.1 less for naturalness.
+
+| Weights | Every word right | Predicted naturalness, of 5 | Against the reference (`BarkReferenceGoldenTests`) |
+|---|---|---|---|
+| float32 | 30 of 32 | 4.31 | exact |
+| bfloat16 | 25 of 32 | 4.22 | no other choice in 386 steps, relative error 0.1 to 0.2% |
+| Q8_0 | 28 of 32 | 4.17 | one clear other choice, relative error 0.35 to 0.65% |
+
+So float32 stays. Much of this must be chance, as bfloat16 is nearer to float32 than Q8_0 and did worse, but it could not be shown to be as good: worked out from the probabilities of every step over two whole
+clips, any outcome can be up to 19 points more or less likely in bfloat16. Nearly all of that comes from the coarse stage.

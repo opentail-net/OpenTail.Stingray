@@ -20,7 +20,7 @@ public sealed class XttsPerfBaselineDebugTest : HeavyTestBase
     [Fact]
     public void Baseline_Xtts_BWavRef()
     {
-        string? checkpointDir = FindRepoFile("models/xtts-v2/model.safetensors") is { } p ? Path.GetDirectoryName(p) : null;
+        string? checkpointDir = XttsCheckpoint.Folder;
         string? refWav = FindRepoFile("examples/audio.cpp/assets/resources/b.wav");
         Assert.SkipUnless(checkpointDir != null && refWav != null, "XTTS checkpoint or b.wav not found");
 

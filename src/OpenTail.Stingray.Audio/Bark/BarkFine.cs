@@ -18,16 +18,16 @@ public sealed class BarkFineModel
 
     private readonly float[][] _embeds;   // [8][1056 * 768]
     private readonly float[] _position;   // [1024 * 768]
-    private readonly BarkBlock[] _blocks;
+    private readonly Gpt2Network _layers;
     private readonly float[] _finalNormWeight;
     private readonly float[] _finalNormBias;
     private readonly float[][] _heads;    // [7][1056 * 768]
 
-    private BarkFineModel(float[][] embeds, float[] position, BarkBlock[] blocks, float[] normW, float[] normB, float[][] heads)
+    private BarkFineModel(float[][] embeds, float[] position, Gpt2Network layers, float[] normW, float[] normB, float[][] heads)
     {
         _embeds = embeds;
         _position = position;
-        _blocks = blocks;
+        _layers = layers;
         _finalNormWeight = normW;
         _finalNormBias = normB;
         _heads = heads;
@@ -39,46 +39,14 @@ public sealed class BarkFineModel
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int D = BarkArchitecture.Hidden;
-        const string P = "fine_acoustics.";
-
-        float[] Need(string name, int length)
-        {
-            if (!contains(name)) throw new InvalidDataException($"Bark checkpoint is missing tensor '{name}'.");
-            float[] v = read(name);
-            if (v.Length != length) throw new InvalidDataException($"Bark tensor '{name}' has {v.Length} values; expected {length}.");
-            return v;
-        }
-
-        DenseMatrix Weight(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, DensePrecision.Float32);
-
-        var embeds = new float[CodebooksTotal][];
-        for (int c = 0; c < CodebooksTotal; c++) embeds[c] = Need($"{P}input_embeds_layers.{c}.weight", Vocab * D);
-        var blocks = new BarkBlock[BarkArchitecture.Layers];
-        for (int l = 0; l < blocks.Length; l++)
-        {
-            string p = $"{P}layers.{l}.";
-            blocks[l] = new BarkBlock
-            {
-                Norm1 = Need(p + "layernorm_1.weight", D),
-                Norm1Bias = Need(p + "layernorm_1.bias", D),
-                Norm2 = Need(p + "layernorm_2.weight", D),
-                Norm2Bias = Need(p + "layernorm_2.bias", D),
-                AttProj = Weight(p + "attn.att_proj.weight", 3 * D, D),
-                OutProj = Weight(p + "attn.out_proj.weight", D, D),
-                MlpIn = Weight(p + "mlp.in_proj.weight", BarkArchitecture.MlpHidden, D),
-                MlpOut = Weight(p + "mlp.out_proj.weight", D, BarkArchitecture.MlpHidden),
-            };
-        }
-        var heads = new float[CodebooksTotal - CodebooksGiven][];
-        for (int h = 0; h < heads.Length; h++) heads[h] = Need($"{P}lm_heads.{h}.weight", Vocab * D);
-
+        var weights = new BarkWeights(read, contains, "fine_acoustics.");
         return new BarkFineModel(
-            embeds: embeds,
-            position: Need(P + "position_embeds_layer.weight", BarkArchitecture.BlockSize * D),
-            blocks: blocks,
-            normW: Need(P + "layernorm_final.weight", D),
-            normB: Need(P + "layernorm_final.bias", D),
-            heads: heads);
+            embeds: [.. Enumerable.Range(0, CodebooksTotal).Select(c => weights.Read($"input_embeds_layers.{c}.weight", Vocab * D))],
+            position: weights.Read("position_embeds_layer.weight", BarkArchitecture.BlockSize * D),
+            layers: weights.Layers(DensePrecision.Float32, normBias: true),
+            normW: weights.Read("layernorm_final.weight", D),
+            normB: weights.Read("layernorm_final.bias", D),
+            heads: [.. Enumerable.Range(0, CodebooksTotal - CodebooksGiven).Select(h => weights.Read($"lm_heads.{h}.weight", Vocab * D))]);
     }
 
     /// <summary>
@@ -109,10 +77,10 @@ public sealed class BarkFineModel
             TensorPrimitives.Add(x.AsSpan(f * D, D), _position.AsSpan(f * D, D), x.AsSpan(f * D, D));
         }
 
-        x = BarkBlocks.Run(_blocks, x, t, from, cache: null);
+        x = _layers.Run(x, t, from, causal: false);
         int n = t - from;
         var final = new float[n * D];
-        BarkBlocks.LayerNormRows(x, n, _finalNormWeight, _finalNormBias, final);
+        Gpt2Network.NormRows(x, n, _finalNormWeight, _finalNormBias, final);
         var logits = new float[n * Vocab];
         DenseKernels.LinearBatchedNoBias(final, _heads[codebookIdx - CodebooksGiven], logits, n, D, Vocab);
         return [.. logits.Chunk(Vocab)];

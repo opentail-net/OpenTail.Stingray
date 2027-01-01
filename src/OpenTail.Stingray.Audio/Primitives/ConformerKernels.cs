@@ -133,7 +133,7 @@ public static unsafe class ConformerKernels
     /// Conv2d with every input channel, [channel, height, width], as one matrix product: each tap of each input channel becomes a channel of its
     /// own at the output's size, in the weight's order [out, in, kernel, kernel]. <paramref name="pad"/> zeros go before both axes, <paramref name="padEnd"/> after.
     /// </summary>
-    public static float[] Conv2d(float[] x, int inCh, int height, int width, float[] weight, float[] bias, int outCh, int kernel, int stride, int pad, int padEnd,
+    public static float[] Conv2d(float[] x, int inCh, int height, int width, float[] weight, float[]? bias, int outCh, int kernel, int stride, int pad, int padEnd,
         out int outHeight, out int outWidth)
     {
         int rows = (height + pad + padEnd - kernel) / stride + 1, columns = (width + pad + padEnd - kernel) / stride + 1, size = rows * columns;

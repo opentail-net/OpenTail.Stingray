@@ -40,7 +40,7 @@ and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech, and Dia's DAC
 | CosyVoice 3 | not on this machine | unverified | none | seed | reference clip |
 | CosyVoice 2 (`.safetensors`) | present, with its flow, HiFT, tokenizer and the two ONNX helpers | runs in the CLI since 2026-12-26 ([how](../cosyvoice2-cli.md)), about 3 times the length of the speech; checked with a reference clip in English only. The server still refuses it | none | seed | **yes**, in the CLI: a reference clip and its exact transcript |
 | FishSpeech S2-Pro | `s2-pro-q8_0.gguf` and its tokenizer folder (`--tokenizer`) | runs (2026-12-27): the sample sentence exact, about 6 times the length of the speech | none | seed | not wired here |
-| XTTS-v2 | not on this machine | unverified | none | seed | reference clip (required) |
+| XTTS-v2 | folder with `model.pth`, `mel_stats.pth` and `vocab.json` (1.9 GB) | **verified** (2027-01-01): of 32 clips that copied the Kokoro sample, Whisper base read 31 back word for word; English only, the route and the CLI do not pass a language on | none | seed | reference clip (required) |
 | Qwen3-TTS | not on this machine | unverified | named speakers and voice design not wired | seed | not wired here (the docs describe speaker cloning; not checked here) |
 | MMS-TTS | not on this machine | unverified | one voice per language | speed, seed | no |
 
@@ -77,8 +77,7 @@ this repository's source: "no code" means no mention in `src/`.
 | Zonos (Zyphra) | named as an open TTS with voice cloning in the 2026-12-18 searches; its popularity is not checked | no code (llama.cpp survey only) | searched 2026-12-18; no source fetched |
 | Spark-TTS, OuteTTS, LLaSA, MaskGCT, Bark | named as open TTS families in the 2026-12-18 searches; their popularity is not checked | no code | searched 2026-12-18; no source fetched |
 
-Covered in code but not on this machine: XTTS-v2 (the most downloaded voice-cloning TTS in the same lists), and Qwen3-TTS
-CustomVoice (about 2.36M downloads in one snapshot). Their speakers and voice design are not wired.
+Covered in code but not on this machine: Qwen3-TTS CustomVoice (about 2.36M downloads in one snapshot). Its speakers and voice design are not wired.
 
 ## What was fixed on 2026-12-18
 

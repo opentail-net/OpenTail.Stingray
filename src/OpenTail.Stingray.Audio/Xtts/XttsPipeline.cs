@@ -33,7 +33,6 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
 
     private readonly XttsGptWeights _gptWeights;
     private readonly XttsGptEmbeddings _gptEmb;
-    private readonly XttsGptCache _gptCache;
     private readonly XttsConditioningWeights _condWeights;
     private readonly XttsResNetWeights _resNetWeights;
     private readonly XttsVocoderWeights _vocoderWeights;
@@ -44,7 +43,6 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
     {
         _gptWeights = gptWeights;
         _gptEmb = gptEmb;
-        _gptCache = new XttsGptCache(gptWeights);
         _condWeights = condWeights;
         _resNetWeights = resNetWeights;
         _vocoderWeights = vocoderWeights;
@@ -52,17 +50,15 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
         _melStats = melStats;
     }
 
-    /// <summary>Loads a real XTTS-v2 checkpoint directory containing `vocab.json`, `model.safetensors`, and `mel_stats.safetensors` (converted from the real `coqui/XTTS-v2` `model.pth`/`mel_stats.pth`).</summary>
+    /// <summary>
+    /// Loads a folder with `vocab.json` and the weights: `model.pth` and `mel_stats.pth` as `coqui/XTTS-v2` has them, or `model.safetensors` and `mel_stats.safetensors` converted from those.
+    /// </summary>
     public static XttsPipeline Load(string checkpointDir)
     {
         string vocabPath = Path.Combine(checkpointDir, "vocab.json");
-        string weightsPath = Path.Combine(checkpointDir, "model.safetensors");
-        string melStatsPath = Path.Combine(checkpointDir, "mel_stats.safetensors");
         if (!File.Exists(vocabPath)) throw new FileNotFoundException($"XTTS-v2 vocab.json not found: {vocabPath}");
-        if (!File.Exists(weightsPath)) throw new FileNotFoundException($"XTTS-v2 model.safetensors not found: {weightsPath}");
-        if (!File.Exists(melStatsPath)) throw new FileNotFoundException($"XTTS-v2 mel_stats.safetensors not found: {melStatsPath}");
 
-        using var loader = SafetensorsLoader.Open(weightsPath);
+        using IWeightLoader loader = OpenModel(checkpointDir);
         var gptWeights = new XttsGptWeights(loader);
         var gptEmb = new XttsGptEmbeddings(loader);
         var condWeights = new XttsConditioningWeights(loader);
@@ -70,10 +66,25 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
         var vocoderWeights = new XttsVocoderWeights(loader, "hifigan_decoder.waveform_decoder");
         var tokenizer = new XttsBpeTokenizer(vocabPath);
 
-        using var melStatsLoader = SafetensorsLoader.Open(melStatsPath);
-        float[] melStats = melStatsLoader.ReadF32("mel_stats");
+        float[] melStats = ReadMelStats(checkpointDir);
 
         return new XttsPipeline(gptWeights, gptEmb, condWeights, resNetWeights, vocoderWeights, tokenizer, melStats);
+    }
+
+    internal static IWeightLoader OpenModel(string folder) => Open(folder, "model", "model.");
+
+    internal static float[] ReadMelStats(string folder)
+    {
+        using IWeightLoader loader = Open(folder, "mel_stats", "");
+        return loader.ReadF32(loader.Contains("mel_stats") ? "mel_stats" : ""); // the .pth is the tensor itself, without a name
+    }
+
+    private static IWeightLoader Open(string folder, string name, string prefix)
+    {
+        string converted = Path.Combine(folder, name + ".safetensors"), original = Path.Combine(folder, name + ".pth");
+        if (File.Exists(converted)) return SafetensorsLoader.Open(converted);
+        if (File.Exists(original)) return TorchCheckpointReader.Open(original, prefix);
+        throw new FileNotFoundException($"XTTS-v2 {name}.pth (or {name}.safetensors) not found in {folder}");
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (float[] CondLatents, int NumCondLatents, float[] SpeakerEmb)> _refCache = new();
@@ -96,7 +107,10 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
     /// </summary>
     public float[] Generate(string text, string referenceAudioPath, string lang = "en", int? seed = null)
     {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         var (condLatents, numCondLatents, speakerEmbedding) = GetOrComputeReference(referenceAudioPath);
+
+        double voiceSeconds = watch.Elapsed.TotalSeconds;
 
         string normalizedText = text.ToLowerInvariant().Trim();
         string taggedText = $"[{(lang == "zh" ? "zh-cn" : lang)}]{normalizedText.Replace(" ", "[SPACE]")}";
@@ -105,11 +119,14 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
         var prefix = XttsGptGenerator.BuildPrefix(_gptEmb, condLatents, numCondLatents, textIds, out int prefixLen);
 
         var rng = seed.HasValue ? new Random(seed.Value) : new Random();
-        var (generatedCodes, gptLatents) = XttsGptGenerator.Generate(_gptWeights, _gptEmb, _gptCache, prefix, prefixLen, rng);
+        var (generatedCodes, gptLatents) = XttsGptGenerator.Generate(_gptWeights, _gptEmb, prefix, prefixLen, rng);
+        double codesSeconds = watch.Elapsed.TotalSeconds - voiceSeconds;
         if (generatedCodes.Count == 0) return [];
 
         int latentsT = gptLatents.Length / XttsGptWeights.ModelDim;
         var samples = XttsHifiDecoder.Forward(_vocoderWeights, gptLatents, latentsT, speakerEmbedding);
+
+        double soundSeconds = watch.Elapsed.TotalSeconds - voiceSeconds - codesSeconds;
 
         // Smooth 20ms trailing cosine fade-out so ending decay terminates at 0.0 with no cut click
         ApplyTrailingFadeOut(samples.AsSpan(), 480);
@@ -123,7 +140,8 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
             Console.Error.WriteLine($"[XttsTrace] text=\"{text}\" textIds={textIds.Length} generatedCodes={generatedCodes.Count} " +
                 $"latentsT={latentsT} hitMaxCap={generatedCodes.Count >= XttsGptSampler.MaxAudioTokens} " +
                 $"expectedSamplesFromFormula={expectedSamples:F0} actualSamples={samples.Length} " +
-                $"audioSec={samples.Length / 24000.0:F2}");
+                $"audioSec={samples.Length / 24000.0:F2} precision={_gptWeights.Precision} " +
+                $"seconds: voice {voiceSeconds:F2}, codes {codesSeconds:F2}, sound {soundSeconds:F2}");
         }
 
         return samples;
@@ -225,7 +243,7 @@ public sealed class XttsPipeline : ITextToSpeechPipeline
         int pendingTokens = 0;
         int emittedSamples = 0;
 
-        foreach (var (token, latent) in XttsGptGenerator.GenerateLatentsStream(_gptWeights, _gptEmb, _gptCache, prefix, prefixLen, rng))
+        foreach (var (token, latent) in XttsGptGenerator.GenerateLatentsStream(_gptWeights, _gptEmb, prefix, prefixLen, rng))
         {
             ct.ThrowIfCancellationRequested();
             allLatents.Add(latent);

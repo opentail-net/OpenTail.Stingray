@@ -24,15 +24,15 @@ public sealed class XttsGptGeneratorTests : HeavyTestBase
     [Fact]
     public void NextMelLogits_RealWeights_MatchesGoldenOracle_FirstStep()
     {
-        string? weightsPath = FindRepoFile("models/xtts-v2/model.safetensors");
-        Assert.SkipUnless(weightsPath != null, "models/xtts-v2/model.safetensors not found");
+        string? weightsPath = XttsCheckpoint.Folder;
+        Assert.SkipUnless(weightsPath != null, XttsCheckpoint.Missing);
         string? melPath = FindRepoFile("scratch-llamacpp-ref/xtts_first_step_golden_mel.txt");
         string? textIdsPath = FindRepoFile("scratch-llamacpp-ref/xtts_first_step_golden_text_ids.txt");
         string? logitsPath = FindRepoFile("scratch-llamacpp-ref/xtts_first_step_golden_mel_logits.txt");
         Assert.SkipUnless(melPath != null && textIdsPath != null && logitsPath != null,
             "golden first-step files not found (re-run scratch-llamacpp-ref/xtts_first_step_golden.py)");
 
-        using var loader = SafetensorsLoader.Open(weightsPath!);
+        using var loader = XttsCheckpoint.Open();
         var condWeights = new XttsConditioningWeights(loader);
         var trunkWeights = new XttsGptWeights(loader);
         var embWeights = new XttsGptEmbeddings(loader);

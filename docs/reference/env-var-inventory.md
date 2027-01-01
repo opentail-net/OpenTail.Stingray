@@ -1,6 +1,8 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` still contains **443** names** (added `STINGRAY_TTS_XTTS_Q8` (expert): the precision of XTTS-v2's network; removed `STINGRAY_XTTS_LAYER_TRACE` with the code that read it. `STINGRAY_TTS_BARK_Q8` takes `16` as well.)
+
 **Reconciled 2026-12-31 — `KnownEnvironmentVariables.All` now contains **443** names** (removed `STINGRAY_VULKAN_JOINT_GQA`: attention with shared keys is now always used where it can be, with the usual kernel. Before that 444: added `STINGRAY_ATTN64_LEGACY` (expert): the older attention kernel for heads of 64 values; `STINGRAY_PROFILE_FLUX2` (diagnostic): FLUX.2 stage timings; `STINGRAY_Q4E_VULKAN_CPU_PREFILL` and `STINGRAY_Q4E_VULKAN_HC_ROUND` (experimental) were read in code but unregistered; the rows for `STINGRAY_KREA2_BATCH` and `STINGRAY_PROFILE_KREA2` were missing).
 
 **Reconciled 2026-12-29: KnownEnvironmentVariables.All now contains **437** names** (Qwen4 controls, media tools and ffprobe).
@@ -296,8 +298,7 @@ dynamically composed names.
 | `STINGRAY_SILERO_VAD_PATH` | stable | Path to the Silero VAD ONNX model. If the file exists it is loaded first; otherwise the default search runs (the working directory and the application directory, walking up their parents). |
 | `STINGRAY_TTS_PROFILE` | diagnostic | `=1` collects and prints per-stage timing of the VibeVoice TTS generation loop. |
 | `STINGRAY_TTS_TRACE` | diagnostic | Set to any value (even empty) to print the VibeVoice TTS control logits (speech start, end and diffusion, and the end-of-sequence logit) at every generation step to stdout. |
-| `STINGRAY_XTTS_LAYER_TRACE` | diagnostic | `=1` prints a per-layer trace of the XTTS GPT trunk. |
-| `STINGRAY_XTTS_TRACE` | diagnostic | `=1` prints XTTS pipeline trace output, including the latent-length to output-sample-count arithmetic. |
+| `STINGRAY_XTTS_TRACE` | diagnostic | `=1` prints XTTS pipeline trace output: the seconds spent on the voice, the codes and the sound, and the latent-length to output-sample-count arithmetic. |
 
 ## OpenTail.Stingray.Cli
 
@@ -639,11 +640,12 @@ dynamically composed names.
 | `STINGRAY_TTS_MMS_AUX` | stable | Optional companion file for the `mms` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
 | `STINGRAY_TTS_XTTS` | stable | Checkpoint path for the `xtts` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
 | `STINGRAY_TTS_XTTS_AUX` | stable | Optional companion file for the `xtts` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
+| `STINGRAY_TTS_XTTS_Q8` | expert | Precision of the matrices of XTTS-v2's GPT-2: unset or `1` is Q8_0, `16` bfloat16, `0` float32, as the checkpoint has them. Q8_0 is the default because it was held against float32: 31 of 32 clips word for word in both, and the same codes sound the same to 0.16 dB ([results](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md#xtts-v2)). Read by `XttsGptWeights`. Added 2027-01-01. |
 | `STINGRAY_TTS_OMNIVOICE` | stable | Checkpoint path for the `omnivoice` speech engine on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18. |
 | `STINGRAY_TTS_OMNIVOICE_AUX` | stable | Optional companion file for the `omnivoice` speech engine, for an engine that takes one; see [tts-voices-and-controls.md](tts-voices-and-controls.md). Added 2026-12-18. |
 | `STINGRAY_TTS_BARK` | stable | Checkpoint folder for the `bark` speech engine (suno/bark-small: `pytorch_model.bin` and `vocab.txt`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-18 |
 | `STINGRAY_TTS_BARK_AUX` | stable | Optional companion file for the `bark` speech engine, for an engine that takes one; Bark takes none yet. Added 2026-12-18. |
-| `STINGRAY_TTS_BARK_Q8` | expert | Bark (`bark` speech engine) precision for the causal GPTs (semantic and coarse). `1` (opt-in): the block projections (attention QKV and output, MLP in and out) and the LM head are quantized to Q8_0 once at load and decode runs through the Q8_0 matvec, about 1.5x faster; the token and position embeddings, LayerNorms and the fine model stay float32. Unset or any other value: every matrix stays float32, the path `BarkReferenceGoldenTests` checks with its tighter bounds. Opt-in because the Q8 coarse golden has one argmax flip at a reference margin of 0.095 (2026-12-19). Read by `BarkCausalGpt.Load`. Added 2026-12-19. |
+| `STINGRAY_TTS_BARK_Q8` | expert | Precision of the matrices of Bark's two writing networks (semantic and coarse). Unset or `0`: float32, as the checkpoint has them. `16`: bfloat16, about a fifth less time and 1 GB less memory; it chooses as the reference does wherever that prefers its choice by 0.05 logits or more. `1`: Q8_0, the smallest and fastest. Both are opt-in because 25 (bfloat16) and 28 (Q8_0) of 32 clips had the right words against 30 in float32. The embeddings, the LayerNorms and the fine model stay float32. Read by `BarkCausalGpt.Load`. Added 2026-12-19, `16` on 2027-01-01. |
 | `STINGRAY_TTS_BARK_VOICES` | expert | Folder of Bark's speakers, when it is not the checkpoint's own `speaker_embeddings`: suno `.npz` files (`v2/en_speaker_6.npz`) or the three `.npy` files that Hugging Face keeps for a speaker (`v2/en_speaker_6_semantic_prompt.npy` and so on). A request's `voice` names one as `name` or `v2/name`; paths, drives and `..` are refused. Added 2026-12-19; since 2026-12-26 it is only needed for another folder. |
 | `STINGRAY_TTS_DIA` | stable | Checkpoint folder for the `dia` speech engine (nari-labs Dia-1.6B-0626: `model.safetensors.index.json` and the two shards) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2026-12-19. |
 | `STINGRAY_TTS_DIA_AUX` | stable | Companion file for the `dia` speech engine, required: the DAC 44 kHz codec `.safetensors` under the `audio_encoder.*` names (for example `parler-tts-mini-v1.safetensors`); the CLI passes it as `--tokenizer`. Added 2026-12-19. |
@@ -827,7 +829,6 @@ A mechanical pass over the 296 names in `src/OpenTail.Stingray.Core/KnownEnviron
 - `STINGRAY_TRACE_SNAPSHOT`: source 2, docs 1
 - `STINGRAY_TTS_PROFILE`: source 2, docs 2
 - `STINGRAY_WAN_PROFILE`: source 2, docs 2
-- `STINGRAY_XTTS_LAYER_TRACE`: source 2, docs 1
 - `STINGRAY_XTTS_TRACE`: source 2, docs 1
 
 Method: counts taken 2026-11-24 by a script that scans the files named above. The full table of all 296 names is not committed.

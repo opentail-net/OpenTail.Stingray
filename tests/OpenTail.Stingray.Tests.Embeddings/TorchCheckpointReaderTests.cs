@@ -75,6 +75,30 @@ public sealed class TorchCheckpointReaderTests
         finally { File.Delete(path); } // closed: the file can go
     }
 
+    /// <summary>XTTS keeps its weights in a dict "model" beside its settings, which are an object of a class of its own: nothing of that class is made, and the names lose "model.".</summary>
+    [Fact]
+    public void WithAPrefix_OnlyItsNamesCount_AndAnObjectBesideThemIsPassedOver()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"torch-{Guid.NewGuid():N}.pt");
+        const string tensor = "ctorch._utils\n_rebuild_tensor_v2\n((X\x07\0\0\0storagectorch\nFloatStorage\nX\x01\0\0\00X\x03\0\0\0cpuK\x02tQK\0K\x02\x85K\x01\x85\u0089ccollections\nOrderedDict\n)RtR";
+        // {'config': SomeClass.__new__(SomeClass) with the state {}, 'v': tensor, 'model': {'w': tensor}}
+        string pickle = $"\x80\x02}}(X\x06\0\0\0configcTTS.config\nXttsConfig\n)\x81}}bX\x01\0\0\0v{tensor}X\x05\0\0\0model}}X\x01\0\0\0w{tensor}su.";
+        using (var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var entry = zip.CreateEntry("m/data.pkl").Open()) entry.Write(System.Text.Encoding.Latin1.GetBytes(pickle));
+            using (var data = zip.CreateEntry("m/data/0").Open()) data.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes<float>([1f, -2f]));
+        }
+        try
+        {
+            using IWeightLoader weights = TorchCheckpointReader.Open(path, "model.");
+            Assert.True(weights.Contains("w"));
+            Assert.False(weights.Contains("v"));
+            Assert.False(weights.Contains("model.w"));
+            Assert.Equal([1f, -2f], weights.ReadF32("w"));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void AParameter_IsTheTensorInIt_AndNothingElseIsCalled()
     {

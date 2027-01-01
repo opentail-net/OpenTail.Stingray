@@ -58,10 +58,11 @@ public static class VitsAttentionKernels
         Transpose(LinearRows(Transpose(input, inCh, t), inCh, t, weight, bias, outCh), t, outCh);
 
     /// <summary>[t, inDim] to [t, outDim].</summary>
-    private static float[] LinearRows(float[] rows, int inDim, int t, float[] weight, float[] bias, int outDim)
+    internal static float[] LinearRows(float[] rows, int inDim, int t, float[] weight, float[]? bias, int outDim)
     {
         var output = new float[t * outDim];
         DenseKernels.LinearBatchedNoBias(rows, weight, output, t, inDim, outDim);
+        if (bias is null) return output;
         for (int i = 0; i < t; i++)
         {
             var row = output.AsSpan(i * outDim, outDim);
@@ -71,7 +72,7 @@ public static class VitsAttentionKernels
     }
 
     /// <summary>[a, b] to [b, a].</summary>
-    private static float[] Transpose(float[] x, int a, int b)
+    internal static float[] Transpose(float[] x, int a, int b)
     {
         var output = new float[a * b];
         for (int i = 0; i < a; i++)

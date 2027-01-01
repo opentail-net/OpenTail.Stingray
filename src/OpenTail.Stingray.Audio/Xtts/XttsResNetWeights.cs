@@ -32,7 +32,7 @@ public sealed class XttsResNetWeights
     public float[] FcWeight { get; } // [512, 4096]
     public float[] FcBias { get; }
 
-    public XttsResNetWeights(SafetensorsLoader loader, string prefix)
+    public XttsResNetWeights(IWeightLoader loader, string prefix)
     {
         Conv1Weight = loader.ReadF32($"{prefix}.conv1.weight");
         Conv1Bias = loader.ReadF32($"{prefix}.conv1.bias");
@@ -68,7 +68,7 @@ public sealed class XttsBnWeights
     public float[] RunningMean { get; }
     public float[] RunningVar { get; }
 
-    public XttsBnWeights(SafetensorsLoader loader, string prefix)
+    public XttsBnWeights(IWeightLoader loader, string prefix)
     {
         Weight = loader.ReadF32($"{prefix}.weight");
         Bias = loader.ReadF32($"{prefix}.bias");
@@ -93,7 +93,7 @@ public sealed class XttsResBlockWeights
     public float[]? DownsampleConvWeight { get; }
     public XttsBnWeights? DownsampleBn { get; }
 
-    public XttsResBlockWeights(SafetensorsLoader loader, string prefix, int reduction, bool hasDownsample)
+    public XttsResBlockWeights(IWeightLoader loader, string prefix, int reduction, bool hasDownsample)
     {
         Conv1Weight = loader.ReadF32($"{prefix}.conv1.weight");
         Bn1 = new XttsBnWeights(loader, $"{prefix}.bn1");

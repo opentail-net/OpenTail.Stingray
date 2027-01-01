@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Audio.Primitives;
 using System;
 using OpenTail.Stingray.Audio.MossTts;
@@ -124,7 +125,7 @@ public sealed class MossTtsFastTests
         float[] Random(int n) => [.. Enumerable.Range(0, n).Select(_ => (float)(rng.NextDouble() - 0.5))];
         float[] weight = Random(outDim * inDim), x = Random(2 * inDim);
 
-        var stored = DenseMatrix.FromQ8(Q8_0WeightQuantizer.Quantize(weight, outDim, inDim), outDim, inDim);
+        var stored = DenseMatrix.FromStored(Q8_0WeightQuantizer.Quantize(weight, outDim, inDim), DType.Q8_0, outDim, inDim);
 
         Assert.Equal(DenseMatrix.Create(weight, outDim, inDim, DensePrecision.Q8).Apply(x[..inDim]), stored.Apply(x[..inDim]));
         for (int row = 0; row < outDim; row++)
@@ -132,7 +133,7 @@ public sealed class MossTtsFastTests
             float[] values = stored.Row(row);
             for (int i = 0; i < inDim; i++) Assert.Equal(weight[row * inDim + i], values[i], tolerance: 0.0025f); // half a step of 0.5 / 127, and a little
         }
-        Assert.Throws<ArgumentException>(() => DenseMatrix.FromQ8(new byte[10], outDim, inDim));
+        Assert.Throws<ArgumentException>(() => DenseMatrix.FromStored(new byte[10], DType.Q8_0, outDim, inDim));
         Assert.Throws<ArgumentOutOfRangeException>(() => stored.Row(outDim));
     }
 }
