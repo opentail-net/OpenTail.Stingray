@@ -23,6 +23,8 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | ZONOS3 Mini, Q4_0 experts | **0.17 to 0.25** in the native build that users download (2027-01-01, new); 0.20 to 0.52 in the build of the other rows | 0.24 to 0.28 (0.23 to 0.28 in the rounds before) | **ours, 1.3 to 1.5 times** | audio.cpp | 9 runs each, in turn: 12 s of speech 0.174 against 0.244, 6 s 0.179 against 0.265, 3 s 0.217 against 0.273; the other build 0.208, 0.273 and 0.415, because .NET compiles while it runs. Memory 1.10 to 1.23 GB against 1.43 to 1.44 |
 | XTTS-v2, Q8_0 | **0.58 to 0.67** (2027-01-01; 2.56 and 2.88 that morning) | 0.88 to 0.94 | **ours, 1.3 to 1.6 times** | audio.cpp | 4 runs, in turn with ours: 3.0 and 3.3 s for 3.48 s, 3.6 and 3.6 s for 3.85 s |
 | Bark Small | **2.96 and 2.98** (2027-01-01; 4.07 to 4.77 that morning), 16-bit floats | 2.77 and 2.77, Q8_0 | **C++, about 1.07 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
+| Phonon 31M, Q8 | 0.19 to 0.24 (2027-01-01, new, provisional) | 0.33 to 0.41 | **1.6 to 2 times as fast, but not our own code**: our engine calls the makers' native library | audio.cpp | 2 sentences, 2 runs each, in turn with ours: 1.38 to 1.82 s for 4.08 and 4.40 s, ours 0.83 to 1.07 s for 4.32 and 4.40 s |
+| F5-TTS, 16 steps, copying a clip of 4.2 s | 9.5 (2027-01-01, new, provisional) | 14.3 | **ours, 1.5 times** | audio.cpp | one run each, the same files: 76.4 s for 5.34 s, ours 34.9 s for 3.67 s. Its F5 does not start on Windows; two lines were added in our test copy |
 
 **The original Chatterbox depends on both lengths**, because the clip it copies goes through every pass with the speech (2027-01-01, ours):
 
@@ -32,7 +34,20 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | Copies a clip of 2.8 s | not measured | 1.87 to 1.94 | 1.60 |
 | Copies a clip of 11 s, reading it included | not measured | 2.83 to 3.04 | not measured |
 
-Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
+Not measured yet: Qwen3-TTS, Parler, Dia. **No C++ program for Kyutai TTS 1.6B and CosyVoice 2**: audio.cpp, CrispASR, TTS.cpp and cosyvoice.cpp do not have them (they have Kyutai's Pocket TTS and CosyVoice 3).
+
+<a id="music"></a>
+## Music and sounds
+
+Ten seconds of music, processor only, 2027-01-01. **Provisional**: other heavy work ran on the computer, for both alike but not equally at every moment. The clean runs are to follow.
+
+| Model | Ours | audio.cpp | Who is ahead |
+|---|---|---|---|
+| Stable Audio 3 Small Music, 8 steps, 16-bit weights | 33 to 35 s in all; a step 1.6 s, the sound from the latent 14.1 s. **That last stage takes 1.5 to 2.0 s since this day** (the whole run with it is still to be timed) | 29 to 31 s in all; a step 2.9 s, the sound 5.0 s | C++ before the change; ours after it, by these stage times |
+| ACE-Step 1.5 Turbo, 8 steps | 62.5 s after loading: steps 32.0, sound 26.2, text 3.4 | 98.4 s after loading: steps 46.2, sound 19.5, the rest mostly its planner, which ours does not have | ours on the steps, **C++ on the sound from the latent** |
+| MusicGen Small, 8 bits | 1.2 to 1.3 s for a second of music (measured alone, 3 s of it, [details](#musicgen)) | 10.9 (54.5 s for 5 s) | **ours, by far**; to be repeated in turn |
+
+**Why Stable Audio's last stage was slow, and what changed:** the small model's decoder took one block of 34 steps after the other, with the tanh and the last convolution value by value on one thread. Now all steps go through a layer at once (`SameAutoencoder`, one class for the small and the medium model, 312 lines where there were 944). The same latent of 173 steps: 11.0 to 12.1 s before, 1.5 to 2.0 s after; the encoder 1.4 to 2.1 before, 0.36 to 0.47 after; the medium model's decoder (random weights, its file is not here) 5.4 before, 3.7 after. The golden tests against the reference pass. On a random latent the two differ by 0.019 at most (cosine 0.999998), which is rounding in a sensitive network: changing that latent by a millionth moves the old decoder's sound by 0.009, and a more exact tanh moves it by 0.072.
 
 **Orpheus 3B, Q4_K_M, the speech tokens only** (CrispASR cannot read our file, so llama.cpp ran the language model without the sound decoder). Three runs each, in turn, 2027-01-01:
 

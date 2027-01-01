@@ -15,6 +15,9 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 >
 > 4. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X).
 >
+> 5. [ ] **The easiest ports from audio.cpp**: families that are nearly the same as one we run already (owner, 2027-01-01, after the TensorSharp models). [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md): ten models, Maya1 first.
+> 6. [ ] **Where the C++ programs are still ahead** (owner, 2027-01-01): [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Citrinet, Orpheus and Bark Small in speed, Whisper and Cohere in memory, and the voices without a C++ time. The missing times come first, before the rest of step 4 (owner, the same day); Citrinet is done in between.
+>
 > English is what counts for the speech models; languages that work already stay (owner, 2027-01-01).
 >
 > Then the tiers under **Focus**.
