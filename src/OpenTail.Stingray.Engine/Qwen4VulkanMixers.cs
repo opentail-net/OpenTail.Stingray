@@ -5,7 +5,8 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded device cache for Qwen4 single-token projection matrices.</summary>
-internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes, bool shareProjectionScratch = false, string profileName = "mixers") : IDisposable
+internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes, bool shareProjectionScratch = false,
+    string profileName = "mixers", bool reuseRoutedUploads = false) : IDisposable
 {
     private readonly Dictionary<(nint Ptr, int Rows, int Cols, DType Type),
         LinkedListNode<((nint, int, int, DType) Key, Qwen4VulkanProjection Projection, long Bytes)>> _entries = [];
@@ -13,6 +14,54 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private readonly Lock _gate = new();
     private long _bytes;
     private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
+    private long _routedAllocations, _routedReloads, _routedUploadedBytes, _routedSetupTicks;
+    private RoutedWeights? _routedWeights;
+    internal (long Allocations, long Reloads, long UploadedBytes) RoutedUploadStats
+    {
+        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes); }
+    }
+
+    private sealed class RoutedWeights(Qwen4VulkanProjection gate, Qwen4VulkanProjection up,
+        Qwen4VulkanProjection down) : IDisposable
+    {
+        public Qwen4VulkanProjection Gate { get; } = gate;
+        public Qwen4VulkanProjection Up { get; } = up;
+        public Qwen4VulkanProjection Down { get; } = down;
+        public void Dispose() { Down.Dispose(); Up.Dispose(); Gate.Dispose(); }
+    }
+
+    // Routed prefill visits many short-lived expert slices. Keep one upload slot outside
+    // the LRU so those slices cannot evict the shared and mixer projections.
+    private (Qwen4VulkanProjection Gate, Qwen4VulkanProjection Up, Qwen4VulkanProjection Down) GetRoutedWeights(
+        Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down, int cols, int hidden)
+    {
+        if (!reuseRoutedUploads)
+            return (GetOrCreate(gate, cols, hidden), GetOrCreate(up, cols, hidden), GetOrCreate(down, hidden, cols));
+        long started = ProfileEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        if (_routedWeights is { } slot && slot.Gate.CanReload(gate) && slot.Up.CanReload(up) && slot.Down.CanReload(down))
+        {
+            try { slot.Gate.Reload(gate); slot.Up.Reload(up); slot.Down.Reload(down); }
+            catch { slot.Dispose(); _routedWeights = null; throw; }
+            _routedReloads++;
+        }
+        else
+        {
+            _routedWeights?.Dispose();
+            _routedWeights = null;
+            var g = new Qwen4VulkanProjection(gpu, gate, _scratch);
+            Qwen4VulkanProjection? u = null;
+            try
+            {
+                u = new Qwen4VulkanProjection(gpu, up, _scratch);
+                _routedWeights = new(g, u, new Qwen4VulkanProjection(gpu, down, _scratch));
+            }
+            catch { u?.Dispose(); g.Dispose(); throw; }
+            _routedAllocations++;
+        }
+        _routedUploadedBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
+        if (ProfileEnabled) _routedSetupTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+        return (_routedWeights.Gate, _routedWeights.Up, _routedWeights.Down);
+    }
     private static readonly bool ProfileEnabled = Environment.GetEnvironmentVariable("STINGRAY_Q4E_PROFILE") == "1";
     internal (long Hits, long Misses, long Evictions, long UploadedBytes, long ResidentBytes) CacheStats
     {
@@ -29,6 +78,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         double ms = System.Diagnostics.Stopwatch.GetElapsedTime(0, _setupTicks).TotalMilliseconds;
         writer.WriteLine($"[q4e-vulkan-{profileName}] hits={_hits} misses={_misses} evictions={_evictions} " +
             $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
+            $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedUploadedBytes={_routedUploadedBytes} " +
+            $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
             $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");
     }
@@ -231,9 +282,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             foreach (int x in experts)
             {
                 int start = counts[x], total = counts[x + 1] - start;
-                var g = GetOrCreate(Qwen4VulkanExperts.Slice(gate, x, 0, hidden), cols, hidden);
-                var u = GetOrCreate(Qwen4VulkanExperts.Slice(up, x, upOffset, hidden), cols, hidden);
-                var d = GetOrCreate(Qwen4VulkanExperts.Slice(down, x, 0, cols), hidden, cols);
+                var (g, u, d) = GetRoutedWeights(Qwen4VulkanExperts.Slice(gate, x, 0, hidden),
+                    Qwen4VulkanExperts.Slice(up, x, upOffset, hidden), Qwen4VulkanExperts.Slice(down, x, 0, cols), cols, hidden);
                 for (int at = 0; at < total; at += BatchWorkspace.Tokens)
                 {
                     int n = Math.Min(BatchWorkspace.Tokens, total - at);
@@ -403,8 +453,10 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         {
             if (_disposed) return;
             _disposed = true;
-            if (ProfileEnabled && _misses > 0) WriteProfileLocked(Console.Error);
+            if (ProfileEnabled && (_misses > 0 || _routedAllocations > 0)) WriteProfileLocked(Console.Error);
             foreach (var entry in _lru) entry.Projection.Dispose();
+            _routedWeights?.Dispose();
+            _routedWeights = null;
             _scratch?.Dispose();
             if (_hasProjectionInput) gpu.Free(_projectionInput);
             if (_hasProjectionOutput) gpu.Free(_projectionOutput);

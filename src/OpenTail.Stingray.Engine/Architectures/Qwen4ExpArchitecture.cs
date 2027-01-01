@@ -104,7 +104,8 @@ internal static class Qwen4ExpArchitecture
             {
                 long mib = long.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_MIXER_MIB"), out long n)
                     ? Math.Clamp(n, 1, 8192) : 512;
-                var mixers = new Qwen4VulkanMixers(gpu, mib * 1024 * 1024);
+                var mixers = new Qwen4VulkanMixers(gpu, mib * 1024 * 1024,
+                    reuseRoutedUploads: Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_PREFILL_SCRATCH") == "1");
                 ctx.TrackDisposable(mixers);
                 if (gpuMixers) pass.AttachVulkanMixers(mixers);
                 if (gpuShared) pass.AttachVulkanShared(mixers);

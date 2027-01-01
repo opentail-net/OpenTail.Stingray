@@ -62,6 +62,15 @@ public sealed class Qwen4VulkanProjectionScratchTests
                 input, shared, tokens, cols, hidden, cols));
             Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,
                 routeWeights, input, routed, tokens, 2, cols, hidden));
+            using var transient = new Qwen4VulkanMixers(gpu, 1024 * 1024, reuseRoutedUploads: true);
+            float[] reused = new float[tokens * cols];
+            Assert.True(transient.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,
+                routeWeights, input, reused, tokens, 2, cols, hidden));
+            Match(routed, reused);
+            Assert.True(transient.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,
+                routeWeights, input, reused, tokens, 2, cols, hidden));
+            Assert.Equal(1, transient.RoutedUploadStats.Allocations);
+            Assert.Equal(3, transient.RoutedUploadStats.Reloads);
             for (int t = 0; t < tokens; t++)
             {
                 var x = input.AsSpan(t * cols, cols);
@@ -130,6 +139,13 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.True(mixers.TryRoutedBatch(new("gate", gi, g), new("up", gi, u), new("down", di, d),
                 0, [0, 1], [0, 10, tokens], order, weights, input, output, tokens, 1, cols, hidden));
             Assert.Equal((long)tokens * 3, mixers.BatchProjectedTokenRows);
+            using var transient = new Qwen4VulkanMixers(gpu, 4 * 1024 * 1024, reuseRoutedUploads: true);
+            float[] reused = new float[output.Length];
+            Assert.True(transient.TryRoutedBatch(new("gate", gi, g), new("up", gi, u), new("down", di, d),
+                0, [0, 1], [0, 10, tokens], order, weights, input, reused, tokens, 1, cols, hidden));
+            Assert.Equal(1, transient.RoutedUploadStats.Allocations);
+            Assert.Equal(1, transient.RoutedUploadStats.Reloads);
+            for (int i = 0; i < output.Length; i++) Assert.InRange(Math.Abs(output[i] - reused[i]), 0, 0.00002f);
             for (int t = 0; t < tokens; t++)
             {
                 var x = input.AsSpan(t * cols, cols);

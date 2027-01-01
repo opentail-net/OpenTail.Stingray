@@ -66,7 +66,8 @@ public sealed class Qwen4VulkanProjectionTests
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
-        using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
+        bool reuseRouted = routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_PREFILL_SCRATCH") == "1";
+        using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: reuseRouted);
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         if (mixer) hybrid.AttachVulkanMixers(cache);
@@ -77,6 +78,12 @@ public sealed class Qwen4VulkanProjectionTests
             + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(count).ToArray();
         Assert.Equal(count, tokens.Length);
         float[] expected = cpu.Prefill(tokens).ToArray(), actual = hybrid.Prefill(tokens).ToArray();
+        if (reuseRouted)
+        {
+            var stats = cache.RoutedUploadStats;
+            Assert.True(stats.Allocations > 0 && stats.Reloads > 0 && stats.UploadedBytes > 0);
+            Console.WriteLine($"Routed prefill slots: allocations={stats.Allocations} reloads={stats.Reloads} uploadedBytes={stats.UploadedBytes}.");
+        }
         Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
                 $"{l.FfnGateShexp!.Value.DType}/{l.FfnUpShexp!.Value.DType}/{l.FfnDownShexp!.Value.DType}").Distinct()));
