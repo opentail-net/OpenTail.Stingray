@@ -8,13 +8,17 @@ Owner, 2027-01-01: "that's a plan for us to improve on". The figures come from t
   - The network: 14.9 to 22.4 s before, 1.3 to 2.0 s after. All parts of a step now take 48 frames at once through the packed matrix product; before, every convolution went over the whole recording channel by channel, and those along time value by value. No logit differs by more than 0.0024 (of 25), and none of the 14,092 rows says something else.
   - One class, `JasperNetwork`, for Citrinet and MarbleNet, which had two copies of it.
   - The spectrum: 2.6 to 4.4 s before, 0.16 to 0.44 s after, on all threads and with a fast transform (`PowerSpectrum`). **All 14 front ends that share it gain from that transform**: per frame 2.3 times as fast at 400 samples (Whisper), 3.4 at 512 (Parakeet, Cohere), 5.7 at 1,024, 21 at 1,920 (CosyVoice), and over 100 times closer to the exact power.
-- [ ] 1.2 **Orpheus** (llama.cpp, 12%, on the processor). Known: rearranging the weights is not the reason, and llama.cpp loses less with fewer threads. Not measured: whether its scaling of the inputs in blocks of 256, where we use 32, explains the rest.
-- [ ] 1.3 **Bark Small** (CrispASR, 7%). It runs 8 bits, ours 16, because ours got fewer clips right in 8 bits. CrispASR's own words were wrong or missing, so this is worth little unless 8 bits can be made as good.
+- [x] 1.2 **Orpheus** (done 2027-01-01): 11 to 24% faster, and the sound file is the same byte for byte. Old and new in turn on two sentences: 14.3 to 16.7 tokens per second before, 17.8 to 19.3 after; whole clip 4.99 to 5.84 s of work per second of speech before, 4.34 to 4.72 after. llama.cpp made 19.3 to 19.6 that morning (not run in turn with the new one), so about level.
+  - Each step scored all 156,940 tokens, though only the 28,940 from 128000 on can follow while it speaks. Now only those are scored (`ForwardPass.ScoredTokens`), on the processor. Maya1 is built on Orpheus and gets the same; its own time was not measured again.
+- [x] 1.3 **Bark Small** (CrispASR, 7%): closed without a change, 2027-01-01. It runs 8 bits, ours 16, because ours got fewer clips right in 8 bits; CrispASR's own words were wrong or missing.
 
 ## 2. More memory than C++
 
-- [ ] 2.1 **Whisper**: about twice as much (base 0.8 against 0.4 GB, small 1.5 against 0.8, medium 3.3 against 1.9). To look at first: the file holds 16-bit weights, and ours may keep them as 32-bit floats.
-- [ ] 2.2 **Cohere Transcribe 2 Nano**: 1.7 against 1.4 GB on the meeting. 8 bits are still to be tried (box 4.5 of the [speech models plan](../../2-coverage/2027-01-01-popular-speech-models-plan.md)).
+- [x] 2.1 **Whisper** (done 2027-01-01): level with C++. On the meeting of 644 s, ours before, ours now, CrispASR: tiny 0.5, 0.33, 0.3 GB; base 0.8, 0.38, 0.4; small 1.5, 0.89, 0.8; medium 3.3, 2.1, 1.9; large-v3 6.0, 4.2, 4.0. The words off are the same at every size, and on 483 s of readers the whole output is the same byte for byte (tiny, base, small). Times level or a little better.
+  - The suspicion was wrong: the weights were in 16 bits already. Three other things took the room. The table of words was held in 32 bits as well. The sound's keys and values, half a gigabyte for large-v3, were made anew for every window. A GGUF file's mapped pages counted beside our copy while it was read (`GgufModel.ReadTensor` reads past the mapping now).
+  - The largest part on a long recording was none of these: .NET lets used arrays pile up in proportion to those that stay, the weights. `SpentMemory` clears up after each piece, 10 to 20 ms for 30 s of sound. Parakeet, Phonon-2, the CTC models, Cohere and VibeVoice call it too; for Parakeet v3 it makes no difference (1.41 and 1.38 GB).
+- [x] 2.2 **Cohere Transcribe 2 Nano** (done 2027-01-01): 1.73 to 1.47 GB on the meeting with the same text, by clearing up after each piece; audio.cpp 1.4.
+  - In 8 bits (`STINGRAY_COHERE_Q8=1`): 1.1 to 1.2 GB and about a tenth less time, with the same number of words off on both recordings (48 and 21). On the makers' 28 clips one text differs, by a comma, and 7 of 953 word times, by up to 0.17 s. So the 16 bits of the file stay the default.
 
 ## 3. No C++ time yet
 

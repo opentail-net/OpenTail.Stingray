@@ -152,7 +152,7 @@ What it is: a 128-band spectrogram, a Conformer (24 layers, 768 wide in Nano, ro
 - [x] 4.7 On offer everywhere: `stingray setup`, `transcribe` and `stt`, and the server (whole, streamed, subtitles, speaker names, three requests at once). Its files have the names that every model uses (`config.json`), so a catalogue model can now have its own folder in the model home.
 - [x] 4.8 Speed, provisional (the computer was busy; five runs each in turn): the 644 s in 30 to 33 s, once 47; audio.cpp 42 to 52. Peak memory 1.7 to 1.9 GB, audio.cpp 1.5. The weights go from the file to the kernels as they are, which took 2 s off the start and 0.25 GB off a short clip.
 - [x] 4.9 Code that Parakeet, Nemotron ASR, Citrinet and MarbleNet had each for themselves is now shared with this model. Parakeet (four files) and Citrinet give the same text and times as the build before on three recordings; the real-file tests of all four pass.
-- [ ] 4.5 Stored in 8 bits: text on the 28 clips again, speed and memory.
+- [x] 4.5 Stored in 8 bits (2027-01-01): a switch, not the default: 27 of 28 texts and 946 of 953 word times, 1.1 to 1.2 GB instead of 1.5 ([results](../4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md#2-more-memory-than-c)).
 - [x] 4.6 The 2B model with the same code, a quick check only (owner, 2027-01-01): nothing had to change. 28 of the makers' 28 texts and 941 of 942 word times; one is off by 0.09 s. It is not in the catalogue; `stingray stt -m cohere --model-file <folder>` runs it.
 
 Left out at first: hotwords, beam search.

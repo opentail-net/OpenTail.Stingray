@@ -17,7 +17,9 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > 4. [x] **The low-hanging fruit: ten models from audio.cpp** that are nearly the same as one we run already (done 2027-01-01): Maya1, Kitten TTS Mini, Smart Turn, Phonon-2, NeuTTS Mini, Kale TTS 1 Base, Conformer-CTC Small, VoxCPM 1 and the two VibeVoice recognisers. [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md).
 > 5. [ ] **The missing C++ times** (can wait; owner, 2027-01-01, evening): Dia and Voxtral have none yet; the others are in. [Section 3 of the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md#3-no-c-time-yet).
 > 6. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X). [x] SmallThinker (2027-01-01), [x] Ling-3.0-tiny (2027-01-01), [x] Spark-X (2027-01-01), [x] MiniCPM3 (2027-01-01), [x] Refact (2027-01-01), [x] Ring-mini 2.0 (2027-01-01), [ ] Laguna (not downloaded).
-> 7. [ ] **Where the C++ programs are still ahead**: [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Orpheus and Bark Small in speed, Whisper and Cohere in memory. Citrinet was done on the way.
+> 7. [x] **Where the C++ programs were still ahead** (2027-01-01): [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Orpheus is about level, Whisper and Cohere take about the same memory, Bark Small is closed as not worth the work.
+>
+> **Above all of these, as soon as it can be had: Qwen-Image 3.5** (owner, 2027-01-01, evening). Its weights are not published: [what was checked, and how to check again](2-coverage/2026-11-30-popular-diffusion-models-plan.md#qwen-image-35-waiting-for-its-weights). Until then the steps go on.
 >
 > English is what counts for the speech models; languages that work already stay (owner, 2027-01-01).
 >

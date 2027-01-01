@@ -213,6 +213,24 @@ Contracts this must satisfy:
 - **D3 (Qwen-Image-2.1 size):** 31 GB as bf16, or a GGUF variant. Recommendation: GGUF if 0.2 finds one at acceptable quality, otherwise bf16 one component at a time.
   - **Answer 2026-11-30: GGUF if good enough.** Candidates: `unsloth/Qwen-Image-2.1-GGUF` and `unsloth/Qwen-Image-2.1-Turbo-GGUF`. Quality check pending (quant levels and a parity comparison).
 
+## Qwen-Image 3.5: waiting for its weights
+
+The owner put it above everything else on 2027-01-01. **It cannot be run on one's own machine yet.** Qwen announced it on 2026-12-30 ([announcement](https://qwen.ai/blog?id=qwen-image-3.5)): one model for making and editing
+pictures, also in many steps one after the other, faster and more exact than the one before.
+
+Checked on 2027-01-01:
+
+| Where | Found |
+|---|---|
+| Hugging Face, Qwen's own account | nothing of 3.0 or 3.5; the newest picture model is `Qwen-Image-2.1-Turbo` (2026-10-09), which runs here |
+| ModelScope | 3.5 and 3.0: not there (the same question finds 2.1) |
+| GitHub, `QwenLM/Qwen-Image` | no word of 3.5, no code |
+| The announcement | only its title and summary could be read; they name no weights |
+| Two write-ups of 2026-12-30 ([SeeAPI](https://www.seeapi.com/blogs/news/qwen-image-3-5/), [CellCog](https://cellcog.ai/blog/qwen-image-3-5/)) | no weights, only in Alibaba's cloud; nothing on its size, its parts or a licence |
+
+- [ ] Look again: `https://huggingface.co/api/models?author=Qwen&search=Image&sort=createdAt` lists Qwen's picture models, the newest first.
+- [ ] Once the weights are out: read `config.json` and the tensor names of the network, the text encoder and the picture decoder, and compare them with Qwen-Image 2.1, whose parts are here. Whether it is built like 2.1 is not known.
+
 ## 7. Recommended order
 
 1. Phase 0 (inventory, no downloads).

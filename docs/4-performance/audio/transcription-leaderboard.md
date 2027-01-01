@@ -35,19 +35,19 @@ One recording of each of the 40 readers of LibriSpeech test-clean, joined: 483 s
 | Model | Words off, ours | Words off, C++ | Left out, ours and C++ | Time, ours | Time, C++ | Memory, ours | Memory, C++ |
 |---|---|---|---|---|---|---|---|
 | VibeVoice ASR Streaming 1.5B | 2.3% (45) | - | 32 and - | 410.1 s | - | 6.9 GB | - |
-| Cohere Transcribe 2 Nano | 2.4% (48) | 2.4% (48) | 41 and 41 | 31.6 s | 43.8 s | 1.7 GB | 1.4 GB |
+| Cohere Transcribe 2 Nano | 2.4% (48) | 2.4% (48) | 41 and 41 | 31.6 s | 43.8 s | 1.5 GB | 1.4 GB |
 | Cohere Transcribe 2 (2B) | 2.6% (52) | - | 49 and - | 131.3 s | - | 6.1 GB | - |
 | Parakeet TDT 0.6B v3 | 3.6% (71) | 3.0% (60) | 58 and 48 | 34.4 s | 75.3 s | 1.6 GB | 1.8 GB |
 | VibeVoice ASR BitNet 1.5B | 3.8% (76) | - | 65 and - | 173.0 s | - | 3.3 GB | - |
-| Whisper small | 4.0% (80) | 4.5% (89) | 70 and 67 | 58.2 s | 123.0 s | 1.5 GB | 0.8 GB |
+| Whisper small | 4.0% (80) | 4.5% (89) | 70 and 67 | 58.2 s | 123.0 s | 0.9 GB | 0.8 GB |
 | Phonon-2 | 4.6% (92) | 3.8% (76) | 70 and 62 | 54.6 s | 105.5 s | 1.9 GB | 2.1 GB |
-| Whisper large-v3 | 5.0% (100) | 23.4% (466) | 95 and 48 | 425.9 s | 1365.4 s | 6.0 GB | 4.0 GB |
+| Whisper large-v3 | 5.0% (100) | 23.4% (466) | 95 and 48 | 425.9 s | 1365.4 s | 4.2 GB | 4.0 GB |
 | Parakeet CTC 0.6B | 6.0% (120) | 10.0% (200) | 100 and 168 | 37.3 s | 170.7 s | 1.4 GB | 6.8 GB |
-| Whisper base | 6.2% (124) | 5.3% (105) | 85 and 87 | 19.4 s | 34.7 s | 0.8 GB | 0.4 GB |
+| Whisper base | 6.2% (124) | 5.3% (105) | 85 and 87 | 19.4 s | 34.7 s | 0.4 GB | 0.4 GB |
 | Conformer-CTC Small | 8.2% (163) | 7.9% (158) | 92 and 90 | 8.5 s | 18.8 s | 0.9 GB | 0.3 GB |
 | Parakeet TDT 0.6B v2 | 8.7% (174) | 3.1% (61) | 153 and 49 | 37.3 s | 97.3 s | 1.5 GB | 1.8 GB |
-| Whisper medium | 9.7% (194) | 10.8% (216) | 185 and 211 | 152.5 s | 311.8 s | 3.3 GB | 1.9 GB |
-| Whisper tiny | 11.0% (219) | 16.6% (331) | 114 and 135 | 13.1 s | 18.8 s | 0.5 GB | 0.3 GB |
+| Whisper medium | 9.7% (194) | 10.8% (216) | 185 and 211 | 152.5 s | 311.8 s | 2.1 GB | 1.9 GB |
+| Whisper tiny | 11.0% (219) | 16.6% (331) | 114 and 135 | 13.1 s | 18.8 s | 0.3 GB | 0.3 GB |
 | Citrinet 256 | 16.0% (318) | 15.9% (317) | 209 and 208 | 1.7 s | 7.0 s | 0.4 GB | 0.5 GB |
 | Paraformer zh small | 16.1% (320) | - | 155 and - | 18.4 s | - | 0.3 GB | - |
 | SenseVoice Small | 20.2% (402) | - | 395 and - | 39.7 s | - | 0.5 GB | - |
@@ -91,7 +91,8 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 ## What the board shows
 
 - [x] **Citrinet was slower than in C++**, 1.7 to 1.9 times. Since later on 2027-01-01 it is about four times as fast.
-- [ ] **Whisper takes about twice the memory of the C++ program.**
+- [x] **Whisper took about twice the memory of the C++ program**; about the same since 2027-01-01, evening ([how](2027-01-01-where-cpp-is-ahead-plan.md#2-more-memory-than-c)).
+- [ ] **Parakeet v3 has 73 words off on the meeting today, 71 on the board.** A program built before the evening's work says the same 73, so an earlier change of that day did it. Not looked into.
 - [ ] **Parakeet v3 leaves out whole sentences when several people follow each other in one piece**, in both programs, at different places. Ours lost two sentences on the readers; each comes out whole when its recording is read alone. To try: shorter pieces.
 - Whisper also leaves out sentences where two people talk at once, in both programs.
 - [x] **SenseVoice and Paraformer read a recording of any length in one go** and lost most of it: 182 and 1,113 words off on the readers, 1,446 and 1,682 on the meeting. Cut at quiet places since later on 2027-01-01; the tables show the result.
@@ -118,6 +119,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | 2027-01-01 | New: Phonon-2, with a list of names and terms to expect. Measured for the first time: Whisper medium and large-v3, Parakeet TDT v2 and CTC, Cohere 2B, SenseVoice, Paraformer. Citrinet measured again after its speed-up |
 | 2027-01-01 | New: NVIDIA Conformer-CTC Small, read from NVIDIA's own file. As good as in audio.cpp (47 and 163 words off against 48 and 158); ours takes 0.9 GB of memory, audio.cpp 0.33 GB |
 | 2027-01-01 | New: VibeVoice ASR Streaming 1.5B, the best of all on the meeting, and VibeVoice ASR BitNet 1.5B. Ours only; their C++ times can wait (owner). BitNet was first given the eleven minutes of the meeting at once, wrote seven sentences and ended (1,899 words off). In pieces of 120 s: 1,264 off; of 60 s: 76; of 30 s, as CrispASR cuts: 109, and on the readers 39 against 25 |
+| 2027-01-01 | Evening: Whisper and Cohere take less memory, with the same words off at every size. Only the memory was measured again; the times are those of the run in turn with C++ |
 
 ## How it is measured
 
