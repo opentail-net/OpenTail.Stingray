@@ -126,6 +126,24 @@ internal static unsafe class SpectralKernels
         }, _ => { });
     }
 
+    /// <summary>Each band of <paramref name="mel"/> [frames, bands] less its mean, over its deviation (of frames - 1) plus 1e-5, in place: NVIDIA's "per_feature".</summary>
+    public static void NormalizeBands(float[] mel, int frames, int bands)
+    {
+        for (int m = 0; m < bands; m++)
+        {
+            double sum = 0, squares = 0;
+            for (int t = 0; t < frames; t++) sum += mel[t * bands + m];
+            double mean = sum / frames;
+            for (int t = 0; t < frames; t++)
+            {
+                double d = mel[t * bands + m] - mean;
+                squares += d * d;
+            }
+            float deviation = MathF.Sqrt((float)(squares / Math.Max(1, frames - 1))) + 1e-5f;
+            for (int t = 0; t < frames; t++) mel[t * bands + m] = (float)((mel[t * bands + m] - mean) / deviation);
+        }
+    }
+
     /// <summary><paramref name="window"/> in the middle of a frame of <paramref name="size"/> samples, zeros around it.</summary>
     public static float[] InTheMiddle(ReadOnlySpan<float> window, int size)
     {

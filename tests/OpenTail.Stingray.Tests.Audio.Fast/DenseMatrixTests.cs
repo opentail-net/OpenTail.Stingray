@@ -118,4 +118,22 @@ public sealed class DenseMatrixTests
         Assert.Throws<ArgumentException>(() => DenseMatrix.FromStored(blocks, DType.Q4_K, OutDim + 1, InDim));
         Assert.Throws<NotSupportedException>(() => DenseMatrix.FromStored(blocks, DType.Q6_K, OutDim, InDim));
     }
+
+    [Fact]
+    public void Bf16_AsStored_IsTheMatrixOfItsFloats()
+    {
+        const int OutDim = 7, InDim = 40;
+        var rng = new Random(4);
+        float[] values = [.. Values(rng, OutDim * InDim).Select(v => BitConverter.UInt32BitsToSingle(BitConverter.SingleToUInt32Bits(v) & 0xFFFF0000))];
+        byte[] stored = [.. values.SelectMany(v => BitConverter.GetBytes((ushort)(BitConverter.SingleToUInt32Bits(v) >> 16)))];
+        var matrix = DenseMatrix.FromStored(stored, DType.BFloat16, OutDim, InDim);
+        var made = DenseMatrix.Create(values, OutDim, InDim, DensePrecision.NativeBf16);
+        Assert.Equal(DensePrecision.NativeBf16, matrix.Precision);
+        Assert.Equal(DensePrecision.NativeBf16, made.Precision);
+        float[] x = Values(rng, 3 * InDim), a = new float[3 * OutDim], b = new float[3 * OutDim];
+        matrix.ApplyRows(x, a, 3);
+        made.ApplyRows(x, b, 3);
+        Assert.Equal(b, a);
+        for (int r = 0; r < OutDim; r++) Assert.Equal(values[(r * InDim)..((r + 1) * InDim)], matrix.Row(r));
+    }
 }

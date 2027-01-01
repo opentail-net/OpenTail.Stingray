@@ -22,8 +22,8 @@ public sealed class ModelCatalogTests
             Assert.InRange(n, 1, 4); // One default plus at most three alternatives.
         }
 
-        // Files are stored flat in the model home, so names must not collide across entries.
-        var names = ModelCatalog.Entries.SelectMany(e => e.Files).Select(f => f.FileName).ToList();
+        // All models share the model home, so no two files may have the same place in it.
+        var names = ModelCatalog.Entries.SelectMany(e => e.Files).Select(f => f.LocalPath).ToList();
         Assert.Equal(names.Count, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
 
         foreach (var e in ModelCatalog.Entries)
@@ -252,6 +252,31 @@ public sealed class ModelCatalogTests
     }
 
     private const string Rev = "0123456789abcdef0123456789abcdef01234567";
+
+    [Fact]
+    public async Task AModelWithItsOwnFolder_KeepsItsFilesApartFromThoseOfOthers()
+    {
+        byte[] weights = [1, 2, 3], config = [4, 5], inner = [6];
+        using var server = new StubServer(new() { ["/o/r/resolve/" + Rev + "/model.bin"] = weights, ["/o/r/resolve/" + Rev + "/config.json"] = config, ["/o/r/resolve/" + Rev + "/inner/config.json"] = inner });
+        var entry = MakeEntry(server, [], []) with
+        {
+            Files = [.. new[] { ("model.bin", weights), ("config.json", config), ("inner/config.json", inner) }.Select(f => StubFile(server, f.Item1, f.Item2) with { Folder = "own" })]
+        };
+        string root = Path.Combine(Path.GetTempPath(), "stingray-catalog-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var home = new ModelHome(root);
+            Assert.Equal(InstallState.Missing, home.StateOf(entry));
+            using var http = new HttpClient();
+            string main = await ModelInstaller.EnsureAsync(entry, home, http, null, null, TestContext.Current.CancellationToken);
+
+            Assert.Equal(Path.Combine(root, "own", "model.bin"), main);
+            Assert.Equal(config, File.ReadAllBytes(Path.Combine(root, "own", "config.json")));
+            Assert.Equal(inner, File.ReadAllBytes(Path.Combine(root, "own", "inner", "config.json")));
+            Assert.Equal(InstallState.Installed, home.StateOf(entry));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
 
     private static CatalogEntry MakeEntry(StubServer server, byte[] a, byte[] b) => new(
         Id: "test", Task: "chat", Why: "test",

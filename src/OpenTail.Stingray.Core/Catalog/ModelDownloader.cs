@@ -136,6 +136,7 @@ public static class ModelInstaller
         foreach (var file in entry.Files)
         {
             string dest = home.PathOf(file);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             if (File.Exists(dest) && new FileInfo(dest).Length == file.Size)
             {
                 onFileStart?.Invoke(file, true);

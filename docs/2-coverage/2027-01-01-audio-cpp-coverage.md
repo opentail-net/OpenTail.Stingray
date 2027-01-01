@@ -19,6 +19,8 @@ Partly ours, counted as lacking: LFM3-Audio (we have LFM3-Omni), Fun-ASR-Nano (c
 
 ## The popular part of the gap
 
+**Since built here (2027-01-01):** Chatterbox (the original), ZONOS3 Mini, Supertonic 3, Nemotron 3 Diarization and Cohere Transcribe 2 Nano ([plan and results](2027-01-01-popular-speech-models-plan.md)). The rest of this page is the picture before that work.
+
 Downloads are for the last 30 days. Likes are harder to inflate.
 
 | Model | What it does | Downloads | Likes | Commercial use |

@@ -1,6 +1,7 @@
 using System.Globalization;
 using OpenTail.Stingray.Audio;
 using OpenTail.Stingray.Audio.Chatterbox;
+using OpenTail.Stingray.Audio.CohereTranscribe;
 using OpenTail.Stingray.Audio.F5TTS;
 using OpenTail.Stingray.Audio.Kokoro;
 using OpenTail.Stingray.Audio.MeloTTS;
@@ -205,7 +206,7 @@ public static class OpenAiAudioEndpoints
 
     /// <summary>
     /// Null when <paramref name="model"/> is omitted (the route keeps its default pipeline), is an alias, or names a catalog entry of the
-    /// transcribe task (for a translation, a Whisper one: Parakeet does not translate); otherwise a message that names the field and lists the valid ids.
+    /// transcribe task (for a translation, a Whisper one: the others do not translate); otherwise a message that names the field and lists the valid ids.
     /// </summary>
     internal static string? ValidateTranscriptionModel(string? model, SpeechTask task = SpeechTask.Transcribe)
     {
@@ -320,6 +321,8 @@ public static class OpenAiAudioEndpoints
 
         invalid ??= RequestParameterValidation.ValidateLanguageCode(language);
         invalid ??= ValidateTranscriptionModel(model, task);
+        if (language is { Length: > 0 } && language != "auto" && model is not null && ModelCatalog.Find(model)?.Engine == "cohere" && !CohereTranscribePipeline.Languages.Contains(language))
+            invalid ??= $"language must be one of {string.Join(", ", CohereTranscribePipeline.Languages)} for {model} (got '{language}')";
         if (invalid is null && !s_speechToTextFormats.Contains(responseFormat))
             invalid = $"response_format must be one of json, text, srt, verbose_json, vtt (got '{responseFormat}')";
         if (speakers && (stream || !responseFormat.EndsWith("json", StringComparison.OrdinalIgnoreCase)))
@@ -391,7 +394,7 @@ public static class OpenAiAudioEndpoints
                 }
             }
 
-            // Parakeet reads each chunk on its own and would cut words at the two-second marks, so it gets the whole recording.
+            // The other engines read each chunk on its own and would cut words at the two-second marks, so it gets the whole recording.
             var segments = pipeline is WhisperPipeline
                 ? pipeline.TranscribeStreamAsync(AudioChunkGenerator(), req, ctx.RequestAborted)
                 : pipeline.Transcribe(req).Segments.ToAsyncEnumerable();

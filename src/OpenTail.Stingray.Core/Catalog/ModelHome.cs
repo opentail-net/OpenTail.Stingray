@@ -16,7 +16,7 @@ public enum InstallState
 /// else <c>%LOCALAPPDATA%\stingray\models</c> on Windows and <c>$XDG_CACHE_HOME/stingray/models</c>
 /// (default <c>~/.cache/stingray/models</c>) elsewhere.
 ///
-/// <para>Files are stored flat under their Hugging Face file names, so a Piper voice's
+/// <para>Files are stored flat under their Hugging Face file names (a model whose names are not its own has a folder, <see cref="CatalogFile.Folder"/>), so a Piper voice's
 /// <c>.onnx.json</c> sits beside its <c>.onnx</c> as the pipeline expects, and pointing
 /// <c>STINGRAY_MODEL_HOME</c> at an existing <c>models/</c> folder reuses files already there.</para>
 /// </summary>
@@ -55,7 +55,7 @@ public sealed class ModelHome
     }
 
     /// <summary>Local path of a catalog file (whether or not it exists).</summary>
-    public string PathOf(CatalogFile file) => Path.Combine(Root, file.FileName);
+    public string PathOf(CatalogFile file) => Path.Combine([Root, .. file.LocalPath.Split('/')]);
 
     /// <summary>Install state of every file of <paramref name="entry"/>.</summary>
     public InstallState StateOf(CatalogEntry entry)

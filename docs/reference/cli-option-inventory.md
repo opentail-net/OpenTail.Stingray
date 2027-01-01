@@ -526,8 +526,8 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--input <PATH>` | stable | Input 16kHz WAV audio file path for Speech-to-Text transcription or translation. |
 | `--language <LANG>` | stable | Spoken language code (e.g. en, es, fr, de, zh, ja). Default: auto/en. |
-| `--model <VARIANT>` | stable | Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v2-q4_k.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf). |
-| `--model-file <PATH>` | stable | Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, or a SenseVoice / Paraformer .onnx file. If omitted, searched for under ./models. |
+| `--model <VARIANT>` | stable | Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v2-q4_k.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file). |
+| `--model-file <PATH>` | stable | Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, a SenseVoice / Paraformer .onnx file, or the folder of a Cohere Transcribe 2 model. If omitted, searched for under ./models. |
 | `--no-timestamps` | stable | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` | stable | Optional output file path to write the transcribed text or subtitle segments. |
 | `--speakers` | stable | Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model. |
@@ -553,8 +553,8 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--input <PATH>` |  | Input 16kHz WAV audio file path for Speech-to-Text transcription. |
 | `--language <LANG>` |  | Spoken language code (e.g. en, es, fr, de, zh, ja). Default: auto/en. |
-| `--model <ID>` |  | Model catalog id: whisper-base (default) or parakeet-v3. |
-| `--model-file <PATH>` |  | Direct path to a Whisper checkpoint (.bin / GGML) or a parakeet-*.gguf. |
+| `--model <ID>` |  | Model catalog id: whisper-base (default), parakeet-v3 or cohere-transcribe-2-nano. |
+| `--model-file <PATH>` |  | Direct path to a Whisper checkpoint (.bin / GGML), a parakeet-*.gguf, or the model.safetensors of a Cohere Transcribe 2 folder. |
 | `--no-timestamps` |  | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` |  | Optional output file path to write transcribed text. |
 | `--speakers` |  | Say who speaks each segment (A, B and so on), for up to eight people. Needs the Nemotron 3 Diarization model. |

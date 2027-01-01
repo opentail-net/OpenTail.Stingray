@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
-/// <summary>What the FastConformer listeners (Parakeet, Nemotron) share. Rows are frames.</summary>
+/// <summary>What the FastConformer listeners (Parakeet, Nemotron, Cohere Transcribe) share. Rows are frames.</summary>
 public static unsafe class ConformerKernels
 {
     /// <summary>
@@ -113,6 +113,23 @@ public static unsafe class ConformerKernels
         return output;
     }
 
+    /// <summary>As the jagged one, over <paramref name="rows"/> frames that lie one after the other, into <paramref name="output"/>.</summary>
+    public static void DepthwiseRows(float[] x, float[] output, int rows, float[] weight, float[]? bias, int kernel, int pad)
+    {
+        int dim = weight.Length / kernel;
+        var taps = new float[kernel * dim];
+        for (int d = 0; d < dim; d++)
+            for (int tap = 0; tap < kernel; tap++) taps[tap * dim + d] = weight[d * kernel + tap];
+        SimdKernels.ParallelForCapped(0, rows, i =>
+        {
+            var row = output.AsSpan(i * dim, dim);
+            if (bias is null) row.Clear();
+            else bias.CopyTo(row);
+            for (int tap = Math.Max(0, pad - i); tap < kernel && i - pad + tap < rows; tap++)
+                TensorPrimitives.MultiplyAdd(x.AsSpan((i - pad + tap) * dim, dim), taps.AsSpan(tap * dim, dim), row, row);
+        });
+    }
+
     /// <summary>GLU over frames of 2 * dim values: the first half times the sigmoid of the second.</summary>
     public static float[][] Glu(float[][] x)
     {
@@ -125,6 +142,57 @@ public static unsafe class ConformerKernels
             TensorPrimitives.Multiply(x[i].AsSpan(0, dim), row, row);
             output[i] = row;
         });
+        return output;
+    }
+
+    /// <summary>As the jagged one, over <paramref name="rows"/> frames that lie one after the other, [rows, 2 * dim] to [rows, dim].</summary>
+    public static void Glu(float[] x, float[] output, int rows, int dim) => SimdKernels.ParallelForCapped(0, rows, i =>
+    {
+        var row = output.AsSpan(i * dim, dim);
+        TensorPrimitives.Sigmoid(x.AsSpan((2 * i + 1) * dim, dim), row);
+        TensorPrimitives.Multiply(x.AsSpan(2 * i * dim, dim), row, row);
+    });
+
+    /// <summary>
+    /// A batch norm after a convolution only multiplies each output channel and adds to it, so both go into the convolution's own weights [channel, ...] and bias.
+    /// </summary>
+    public static (float[] Weight, float[] Bias) FoldBatchNorm(float[] weight, float[]? bias, float[] normWeight, float[] normBias, float[] mean, float[] variance, float eps)
+    {
+        int each = weight.Length / normWeight.Length;
+        var (foldedWeight, foldedBias) = (new float[weight.Length], new float[normWeight.Length]);
+        for (int c = 0; c < normWeight.Length; c++)
+        {
+            float scale = normWeight[c] / MathF.Sqrt(variance[c] + eps);
+            TensorPrimitives.Multiply(weight.AsSpan(c * each, each), scale, foldedWeight.AsSpan(c * each, each));
+            foldedBias[c] = (bias is null ? 0f : scale * bias[c]) - mean[c] * scale + normBias[c];
+        }
+        return (foldedWeight, foldedBias);
+    }
+
+    /// <summary>The weights of <see cref="Subsample"/>: a 3 x 3 convolution, then twice a 3 x 3 filter per channel and a mix of the channels.</summary>
+    public readonly record struct SubsamplingWeights(float[] Conv, float[] ConvBias, float[] FiltersA, float[] FiltersABias, float[] MixA, float[] MixABias,
+        float[] FiltersB, float[] FiltersBBias, float[] MixB, float[] MixBBias);
+
+    /// <summary>
+    /// The front end that NVIDIA calls dw_striding: three steps of 2 over time and frequency, each followed by <paramref name="activation"/>.
+    /// <paramref name="mel"/> is [frames, bands]; the result has an eighth of the frames, [frames, channels * bands / 8] with the channels' bands next to each other.
+    /// <paramref name="pad"/> zeros go before both axes, <paramref name="padEnd"/> after.
+    /// </summary>
+    public static float[] Subsample(float[] mel, int frames, int bands, in SubsamplingWeights w, Action<float[]> activation, int pad, int padEnd, out int outFrames)
+    {
+        int channels = w.ConvBias.Length;
+        float[] x = Conv2d(mel, 1, frames, bands, w.Conv, w.ConvBias, channels, kernel: 3, stride: 2, pad, padEnd, out int height, out int width);
+        activation(x);
+        foreach (var (filters, filtersBias, mix, mixBias) in new[] { (w.FiltersA, w.FiltersABias, w.MixA, w.MixABias), (w.FiltersB, w.FiltersBBias, w.MixB, w.MixBBias) })
+        {
+            x = DepthwiseConv2d(x, channels, height, width, filters, filtersBias, kernel: 3, stride: 2, pad, padEnd, out height, out width);
+            x = HifiGanKernels.Conv1dPadded(x, channels, height * width, mix, mixBias, channels, kernel: 1, dilation: 1, pad: 0); // every place of the image is one time step
+            activation(x);
+        }
+        var output = new float[x.Length];
+        for (int c = 0; c < channels; c++)
+            for (int t = 0; t < height; t++) x.AsSpan((c * height + t) * width, width).CopyTo(output.AsSpan((t * channels + c) * width));
+        outFrames = height;
         return output;
     }
 

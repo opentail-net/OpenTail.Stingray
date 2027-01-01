@@ -20,11 +20,11 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         public string? OutputPath { get; init; }
 
         [CommandOption("-m|--model <ID>")]
-        [Description("Model catalog id: whisper-base (default) or parakeet-v3.")]
+        [Description("Model catalog id: whisper-base (default), parakeet-v3 or cohere-transcribe-2-nano.")]
         public string? Model { get; init; }
 
         [CommandOption("--model-file <PATH>")]
-        [Description("Direct path to a Whisper checkpoint (.bin / GGML) or a parakeet-*.gguf.")]
+        [Description("Direct path to a Whisper checkpoint (.bin / GGML), a parakeet-*.gguf, or the model.safetensors of a Cohere Transcribe 2 folder.")]
         public string? ModelFile { get; init; }
 
         [CommandOption("-l|--language <LANG>")]

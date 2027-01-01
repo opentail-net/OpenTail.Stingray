@@ -84,15 +84,18 @@ A manner or a feeling goes at the start of its sentence; `<|prosody:pause|>` and
 stingray stt -m base --model-file models/ggml-base.bin -i speech.wav
 stingray stt -m base --model-file models/ggml-base.bin -i speech.wav -t translate   # to English
 stingray stt -m parakeet --model-file models/parakeet-ctc-0.6b-q4_k.gguf -i speech.wav
+stingray setup cohere-transcribe-2-nano        # once, 0.9 GB
+stingray transcribe speech.wav -m cohere-transcribe-2-nano -l en
 ```
 
 `-m` picks the model: Whisper `tiny` (default), `base`, `small`, `medium`, `large-v3`, `turbo`;
-or `parakeet`, `voxtral`, `sensevoice`, `paraformer`.
+or `parakeet`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
 
 | Pick | When | Speed on the reference CPU |
 |---|---|---|
 | **Parakeet** | Fast transcription: English (v2), 25 European languages (v3) | About 11x faster than real time |
 | **SenseVoice / Paraformer** | Chinese and multilingual, very fast | 9x to 21x faster than real time |
+| **Cohere Transcribe 2 Nano** | Fewer wrong words than Parakeet v3 and Whisper base in our checks; 14 languages, a time for every word | About 20x faster than real time |
 | **Whisper base / small** | General use, 100 languages | About 2x to 3x faster than real time |
 | **Whisper medium / large-v3** | Best Whisper accuracy | 1.3x and 0.7x of real time (large-v3 is slower than the audio) |
 
@@ -101,6 +104,11 @@ detection to skip silence), `-o file` to save the transcript or subtitles.
 
 Parakeet reads a recording of up to 30 seconds whole. A longer one is cut at quiet places into pieces of at most 30 seconds, so
 memory stays about the same however long it is; the word times are those of the whole recording.
+Cohere Transcribe does the same with pieces of at most 35 seconds.
+
+**Cohere Transcribe 2 Nano** writes 14 languages (Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean,
+Polish, Portuguese, Spanish, Vietnamese), times every word, and does not translate. Without `-l` it finds the language itself but does
+not say which; its makers advise naming the language for clips under 4 seconds. On the server: `model=cohere-transcribe-2-nano`.
 
 **Audio format:** the input is a 16 kHz WAV. Convert other formats first (for example with ffmpeg).
 

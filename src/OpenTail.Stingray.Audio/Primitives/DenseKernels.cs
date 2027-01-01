@@ -82,6 +82,12 @@ public static class DenseKernels
         int m = rows.Length;
         var x = new float[m * inDim];
         for (int r = 0; r < m; r++) rows[r].AsSpan(0, inDim).CopyTo(x.AsSpan(r * inDim, inDim));
+        return LinearBatchedRows(x, m, weight, bias, inDim, outDim);
+    }
+
+    /// <summary>As the jagged one, for <paramref name="m"/> rows that lie one after the other.</summary>
+    public static float[][] LinearBatchedRows(float[] x, int m, float[] weight, float[]? bias, int inDim, int outDim)
+    {
         var y = new float[m * outDim];
         LinearBatchedNoBias(x, weight, y, m, inDim, outDim);
         var output = new float[m][];

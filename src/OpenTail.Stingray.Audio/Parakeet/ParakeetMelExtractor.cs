@@ -57,28 +57,7 @@ public sealed class ParakeetMelExtractor
         var mel = new float[t * MelCount];
         SpectralKernels.LogMel(pcm, mel, t, _window, _melFb, HopLength, Preemph);
 
-        // Per-feature (per-mel-band) Z-normalization across time, Bessel-corrected variance.
-        int denom = t > 1 ? t - 1 : 1;
-        for (int m = 0; m < MelCount; m++)
-        {
-            double sum = 0;
-            for (int f = 0; f < t; f++) sum += mel[f * MelCount + m];
-            double mean = sum / t;
-
-            double sq = 0;
-            for (int f = 0; f < t; f++)
-            {
-                double d = mel[f * MelCount + m] - mean;
-                sq += d * d;
-            }
-            float std = MathF.Sqrt((float)(sq / denom));
-            if (float.IsNaN(std)) std = 0f;
-            std += 1e-5f;
-
-            for (int f = 0; f < t; f++)
-                mel[f * MelCount + m] = (float)((mel[f * MelCount + m] - mean) / std);
-        }
-
+        SpectralKernels.NormalizeBands(mel, t, MelCount);
         return mel;
     }
 

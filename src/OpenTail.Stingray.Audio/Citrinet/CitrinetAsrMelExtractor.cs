@@ -63,27 +63,7 @@ public sealed class CitrinetAsrMelExtractor
             }
         }
 
-        // Real per-feature (per-mel-band) Z-normalization, Bessel-corrected variance, eps OUTSIDE sqrt.
-        int denom = t > 1 ? t - 1 : 1;
-        for (int m = 0; m < nMels; m++)
-        {
-            double sum = 0;
-            for (int f = 0; f < t; f++) sum += mel[f * nMels + m];
-            double mean = sum / t;
-
-            double sq = 0;
-            for (int f = 0; f < t; f++)
-            {
-                double d = mel[f * nMels + m] - mean;
-                sq += d * d;
-            }
-            float std = MathF.Sqrt((float)(sq / denom));
-            if (float.IsNaN(std)) std = 0f;
-            std += 1e-5f;
-
-            for (int f = 0; f < t; f++)
-                mel[f * nMels + m] = (float)((mel[f * nMels + m] - mean) / std);
-        }
+        SpectralKernels.NormalizeBands(mel, t, nMels);
 
         int paddedT = padTo > 1 ? ((t + padTo - 1) / padTo) * padTo : t;
         if (paddedT != t)

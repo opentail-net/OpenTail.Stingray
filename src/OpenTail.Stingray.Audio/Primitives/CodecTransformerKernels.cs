@@ -70,11 +70,18 @@ internal static class CodecTransformerKernels
         RowKernels.RmsNormRows(x, normed, t, dim, w.FfnNorm, eps);
         var gate = Linear(normed, w.Gate, t, dim, ffn);
         var up = Linear(normed, w.Up, t, dim, ffn);
-        TensorPrimitives.Multiply(up, gate, up);
-        TensorPrimitives.Sigmoid(gate, gate); // SiLU(gate) * up = sigmoid(gate) * gate * up
-        TensorPrimitives.Multiply(up, gate, up);
+        SwiGlu(gate, up, t, ffn);
         AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
     }
+
+    /// <summary>up = SiLU(gate) * up for rows of <paramref name="width"/> values; <paramref name="gate"/> is used up.</summary>
+    internal static void SwiGlu(float[] gate, float[] up, int rows, int width) => SimdKernels.ParallelForCapped(0, rows, i =>
+    {
+        Span<float> g = gate.AsSpan(i * width, width), u = up.AsSpan(i * width, width);
+        TensorPrimitives.Multiply(u, g, u);
+        TensorPrimitives.Sigmoid(g, g); // SiLU(gate) * up = sigmoid(gate) * gate * up
+        TensorPrimitives.Multiply(u, g, u);
+    });
 
     /// <summary>Queries, keys and values that one matrix gave side by side.</summary>
     private static void Split(float[] fused, float[] q, float[] k, float[] v, int t, int width)

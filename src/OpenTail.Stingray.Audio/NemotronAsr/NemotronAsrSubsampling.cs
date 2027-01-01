@@ -24,46 +24,12 @@ public static class NemotronAsrSubsampling
     /// </summary>
     public static (float[][] X, int TEnc) Forward(NemotronAsrWeights w, float[] mel, int tMel)
     {
-        int nMels = w.FeatIn;
-        int c = w.SubsampleChannels;
-        const int k = 3, s = 2;
-
-        var stage0 = ConformerKernels.Conv2d(mel, 1, tMel, nMels, w.PreConv0Weight, w.PreConv0Bias, c, k, s, pad: k - 1, padEnd: s - 1, out int h1, out int w1);
-        ReluInPlace(stage0);
-
-        var stage1dw = ConformerKernels.DepthwiseConv2d(stage0, c, h1, w1, w.PreConv2Weight, w.PreConv2Bias, k, s, pad: k - 1, padEnd: s - 1, out int h2, out int w2);
-        var stage1 = Pointwise(stage1dw, c, h2 * w2, w.PreConv3Weight, w.PreConv3Bias);
-        ReluInPlace(stage1);
-
-        var stage2dw = ConformerKernels.DepthwiseConv2d(stage1, c, h2, w2, w.PreConv5Weight, w.PreConv5Bias, k, s, pad: k - 1, padEnd: s - 1, out int h3, out int w3);
-        var stage2 = Pointwise(stage2dw, c, h3 * w3, w.PreConv6Weight, w.PreConv6Bias);
-        ReluInPlace(stage2);
-
-        // permute(0,2,1,3) + flatten: feature[k] = channel*W3 + freq_w (channel-major), matching
-        // Parakeet's own equivalent reshape (same GGUF ne=[KW,KH,Cin,Cout] convention).
-        int flatDim = c * w3;
-        int expectedFlatDim = w.PreOutWeight.Length / w.HiddenDim;
-        if (flatDim != expectedFlatDim)
-            throw new InvalidOperationException($"Nemotron ASR subsampling frequency dim mismatch: computed {w3} (flatDim={flatDim}), but pre_encode.out.weight expects flatDim={expectedFlatDim} (reference asserts featOut=17 for 128 mels).");
-        var flat = new float[h3][];
-        for (int t = 0; t < h3; t++)
-        {
-            var row = new float[flatDim];
-            for (int ch = 0; ch < c; ch++)
-                for (int fw = 0; fw < w3; fw++)
-                    row[ch * w3 + fw] = stage2[ch * h3 * w3 + t * w3 + fw];
-            flat[t] = row;
-        }
-
-        return (DenseKernels.LinearBatchedRows(flat, w.PreOutWeight, w.PreOutBias, flatDim, w.HiddenDim), h3);
-    }
-
-    /// <summary>1x1 convolution: every place of the image is one time step.</summary>
-    private static float[] Pointwise(float[] x, int channels, int size, float[] weight, float[] bias) =>
-        HifiGanKernels.Conv1dPadded(x, channels, size, weight, bias, channels, kernel: 1, dilation: 1, pad: 0);
-
-    private static void ReluInPlace(float[] x)
-    {
-        TensorPrimitives.Max((ReadOnlySpan<float>)x, 0f, x);
+        const int kernel = 3, stride = 2;
+        var rows = ConformerKernels.Subsample(mel, tMel, w.FeatIn, new(w.PreConv0Weight, w.PreConv0Bias, w.PreConv2Weight, w.PreConv2Bias, w.PreConv3Weight, w.PreConv3Bias,
+            w.PreConv5Weight, w.PreConv5Bias, w.PreConv6Weight, w.PreConv6Bias), HifiGanKernels.ReluInPlace, pad: kernel - 1, padEnd: stride - 1, out int frames);
+        int width = rows.Length / frames, expected = w.PreOutWeight.Length / w.HiddenDim;
+        if (width != expected)
+            throw new InvalidOperationException($"Nemotron ASR: the subsampling gives {width} values per frame, but pre_encode.out.weight takes {expected} (256 channels of 17 for 128 mels).");
+        return (DenseKernels.LinearBatchedRows(rows, frames, w.PreOutWeight, w.PreOutBias, width, w.HiddenDim), frames);
     }
 }

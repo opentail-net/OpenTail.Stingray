@@ -32,7 +32,7 @@ public sealed class TranscriptionModelFieldTests
         public OpenTail.Stingray.Audio.ISpeechToTextPipeline Create(string? model) { Requested.Add(model); return new WhisperPipeline(); }
     }
 
-    private static async Task<HttpResponseMessage> PostAsync(string route, string? model, IWhisperPipelineProvider provider)
+    private static async Task<HttpResponseMessage> PostAsync(string route, string? model, IWhisperPipelineProvider provider, string? language = null)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
             b.ConfigureServices(s =>
@@ -43,6 +43,7 @@ public sealed class TranscriptionModelFieldTests
         using var client = factory.CreateClient();
         using var form = new MultipartFormDataContent { { new ByteArrayContent(Wav()), "file", "a.wav" } };
         if (model is not null) form.Add(new StringContent(model), "model");
+        if (language is not null) form.Add(new StringContent(language), "language");
         var response = await client.PostAsync(route, form);
         factory.Dispose();
         return response;
@@ -153,6 +154,21 @@ public sealed class TranscriptionModelFieldTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         string body = await response.Content.ReadAsStringAsync();
         Assert.Contains("whisper-base", body);
+        Assert.Single(provider.Requested);
+    }
+
+    [Fact]
+    public async Task Cohere_Transcribes_ButATranslationNamingIt_OrALanguageItDoesNotKnow_IsA400()
+    {
+        var provider = new RecordingProvider();
+        using (var ok = await PostAsync("/v1/audio/transcriptions", "cohere-transcribe-2-nano", provider)) Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal(["cohere-transcribe-2-nano"], provider.Requested);
+
+        using var translation = await PostAsync("/v1/audio/translations", "cohere-transcribe-2-nano", provider);
+        Assert.Equal(HttpStatusCode.BadRequest, translation.StatusCode);
+        using var language = await PostAsync("/v1/audio/transcriptions", "cohere-transcribe-2-nano", provider, "sv");
+        Assert.Equal(HttpStatusCode.BadRequest, language.StatusCode);
+        Assert.Contains("language must be one of ar, de", await language.Content.ReadAsStringAsync());
         Assert.Single(provider.Requested);
     }
 

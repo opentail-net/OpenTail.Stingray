@@ -13,25 +13,8 @@ public sealed class CitrinetConvBn : JasperConv1dWeights
         Func<string, float[]> get, string convPrefix, string bnPrefix,
         int inChannels, int outChannels, int kernel, int stride, int dilation, int padding, bool depthwise)
     {
-        const float bnEps = 1e-3f;
-        var weight = get($"{convPrefix}.weight");
-        var bnWeight = get($"{bnPrefix}.weight");
-        var bnBias = get($"{bnPrefix}.bias");
-        var runningMean = get($"{bnPrefix}.running_mean");
-        var runningVar = get($"{bnPrefix}.running_var");
-
-        int valuesPerOutChannel = weight.Length / outChannels;
-        var foldedWeight = new float[weight.Length];
-        var foldedBias = new float[outChannels];
-        for (int c = 0; c < outChannels; c++)
-        {
-            float scale = bnWeight[c] / MathF.Sqrt(runningVar[c] + bnEps);
-            float bias0 = bnBias[c] - runningMean[c] * scale;
-            int baseIdx = c * valuesPerOutChannel;
-            for (int i = 0; i < valuesPerOutChannel; i++)
-                foldedWeight[baseIdx + i] = weight[baseIdx + i] * scale;
-            foldedBias[c] = bias0;
-        }
+        var (foldedWeight, foldedBias) = ConformerKernels.FoldBatchNorm(get($"{convPrefix}.weight"), null, get($"{bnPrefix}.weight"), get($"{bnPrefix}.bias"),
+            get($"{bnPrefix}.running_mean"), get($"{bnPrefix}.running_var"), eps: 1e-3f);
 
         return new CitrinetConvBn
         {

@@ -232,7 +232,7 @@ public sealed class ParakeetConformerLayer
         var bnBias = w.GetTensor($"{prefix}.conv.bn.bias");
         var bnMean = w.GetTensor($"{prefix}.conv.bn.running_mean");
         var bnVar = w.GetTensor($"{prefix}.conv.bn.running_var");
-        (ConvDwWeight, ConvDwBias) = FoldBatchNorm(dwWeightRaw, dwBiasRaw, bnWeight, bnBias, bnMean, bnVar, w.HiddenDim, convKernel);
+        (ConvDwWeight, ConvDwBias) = ConformerKernels.FoldBatchNorm(dwWeightRaw, dwBiasRaw, bnWeight, bnBias, bnMean, bnVar, eps: 1e-5f);
 
         NormFf2Weight = w.GetTensor($"{prefix}.norm_ff2.weight");
         NormFf2Bias = w.GetTensor($"{prefix}.norm_ff2.bias");
@@ -241,37 +241,6 @@ public sealed class ParakeetConformerLayer
 
         NormOutWeight = w.GetTensor($"{prefix}.norm_out.weight");
         NormOutBias = w.GetTensor($"{prefix}.norm_out.bias");
-    }
-
-    /// <summary>
-    /// Folds BatchNorm1d (applied after the depthwise conv, before SiLU, in the original NeMo
-    /// module) into the depthwise conv's weight/bias, matching `canary_ctc.cpp`'s
-    /// `cc_fold_batchnorm` exactly: `s[c] = bn_w[c] / sqrt(bn_var[c] + eps)`,
-    /// `w_folded[k,c] = w[k,c] * s[c]`, `b_folded[c] = s[c]*orig_b[c] - bn_mean[c]*s[c] + bn_b[c]`.
-    /// </summary>
-    private static (float[] weight, float[] bias) FoldBatchNorm(
-        float[] dwWeight, float[] dwBias, float[] bnWeight, float[] bnBias, float[] bnMean, float[] bnVar,
-        int channels, int kernel)
-    {
-        const float eps = 1e-5f; // BN eps, per canary_ctc.cpp's cc_fold_batchnorm (numerically same as LayerNormEps, tracked separately since they're conceptually distinct)
-        var s = new float[channels];
-        for (int c = 0; c < channels; c++)
-            s[c] = bnWeight[c] / MathF.Sqrt(bnVar[c] + eps);
-
-        var foldedWeight = new float[dwWeight.Length];
-        // GGML ne=[K,1,d] (K fastest-varying) -> flat index = k + c*K, confirmed against
-        // canary_ctc.cpp's cc_fold_batchnorm: `w_f32[ki + c * K] *= s[c]` (an earlier version
-        // of this port assumed k*channels+c, the wrong order -- caught by reading the actual
-        // fold loop's indexing instead of guessing from the GGUF dims listing alone).
-        for (int c = 0; c < channels; c++)
-            for (int k = 0; k < kernel; k++)
-                foldedWeight[c * kernel + k] = dwWeight[c * kernel + k] * s[c];
-
-        var foldedBias = new float[channels];
-        for (int c = 0; c < channels; c++)
-            foldedBias[c] = s[c] * dwBias[c] - bnMean[c] * s[c] + bnBias[c];
-
-        return (foldedWeight, foldedBias);
     }
 }
 

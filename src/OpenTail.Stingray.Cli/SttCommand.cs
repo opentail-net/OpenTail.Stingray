@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Audio.CohereTranscribe;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Audio.VoxtralRealtime;
 
@@ -21,11 +22,11 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         public string Task { get; init; } = "transcribe";
 
         [CommandOption("-m|--model <VARIANT>")]
-        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v2-q4_k.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf).")]
+        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v2-q4_k.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file).")]
         public string Model { get; init; } = "tiny";
 
         [CommandOption("--model-file <PATH>")]
-        [Description("Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, or a SenseVoice / Paraformer .onnx file. If omitted, searched for under ./models.")]
+        [Description("Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, a SenseVoice / Paraformer .onnx file, or the folder of a Cohere Transcribe 2 model. If omitted, searched for under ./models.")]
         public string? ModelFile { get; init; }
 
         [CommandOption("--no-timestamps")]
@@ -144,6 +145,27 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             pipeline = OpenTail.Stingray.Audio.Citrinet.CitrinetPipeline.Load(gguf);
             modelTitle = $"NVIDIA Citrinet ({Path.GetFileNameWithoutExtension(gguf)}) Speech-to-Text";
         }
+        else if (variant == "cohere" || (s.ModelFile is not null && CohereTranscribePipeline.IsModel(s.ModelFile)))
+        {
+            string? model = s.ModelFile ?? FindModelsFile(Path.Combine("cohere-transcribe-2-nano", "model.safetensors")) ?? FindModelsFile(Path.Combine("stt", "cohere-transcribe-2-nano", "model.safetensors"));
+            if (model is null || !CohereTranscribePipeline.IsModel(model))
+            {
+                Console.Error.WriteLine("Error: no Cohere Transcribe 2 model found. Run 'stingray setup cohere-transcribe-2-nano' and use 'stingray transcribe -m cohere-transcribe-2-nano', or pass its folder with --model-file.");
+                return 1;
+            }
+            if (task == SpeechTask.Translate)
+            {
+                Console.Error.WriteLine("Error: Cohere Transcribe writes down what is said and does not translate. Use a Whisper model for --task translate.");
+                return 1;
+            }
+            if (s.Language is { Length: > 0 } language && language != "auto" && !CohereTranscribePipeline.Languages.Contains(language))
+            {
+                Console.Error.WriteLine($"Error: Cohere Transcribe does not know the language '{language}'. It knows {string.Join(", ", CohereTranscribePipeline.Languages)}.");
+                return 1;
+            }
+            pipeline = CohereTranscribePipeline.Load(model);
+            modelTitle = "Cohere Transcribe 2 Speech-to-Text";
+        }
         else if (variant.Contains("voxtral"))
         {
             string? modelPath = ResolveVoxtralPath(s.ModelFile);
@@ -218,7 +240,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             Temperature = s.Temperature,
             Progress = (done, total) =>
             {
-                Console.Write(pipeline is OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline
+                Console.Write(pipeline is OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline or CohereTranscribePipeline
                     ? $"\rTranscribing: piece {done} of {total}..."
                     : $"\rTranscribing: token {done} (max {total})...");
             },

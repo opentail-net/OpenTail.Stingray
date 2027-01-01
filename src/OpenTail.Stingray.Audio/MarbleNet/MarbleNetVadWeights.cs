@@ -12,25 +12,8 @@ public sealed class MarbleNetConvBn : JasperConv1dWeights
         SafetensorsLoader src, string convPrefix, string bnPrefix,
         int inChannels, int outChannels, int kernel, int stride, int dilation, int padding, bool depthwise)
     {
-        const float bnEps = 1e-3f;
-        var weight = src.ReadF32($"{convPrefix}.weight");
-        var bnWeight = src.ReadF32($"{bnPrefix}.weight");
-        var bnBias = src.ReadF32($"{bnPrefix}.bias");
-        var runningMean = src.ReadF32($"{bnPrefix}.running_mean");
-        var runningVar = src.ReadF32($"{bnPrefix}.running_var");
-
-        int valuesPerOutChannel = weight.Length / outChannels;
-        var foldedWeight = new float[weight.Length];
-        var foldedBias = new float[outChannels];
-        for (int c = 0; c < outChannels; c++)
-        {
-            float scale = bnWeight[c] / MathF.Sqrt(runningVar[c] + bnEps);
-            float bias0 = bnBias[c] - runningMean[c] * scale;
-            int baseIdx = c * valuesPerOutChannel;
-            for (int i = 0; i < valuesPerOutChannel; i++)
-                foldedWeight[baseIdx + i] = weight[baseIdx + i] * scale;
-            foldedBias[c] = bias0; // origBias == 0
-        }
+        var (foldedWeight, foldedBias) = ConformerKernels.FoldBatchNorm(src.ReadF32($"{convPrefix}.weight"), null, src.ReadF32($"{bnPrefix}.weight"), src.ReadF32($"{bnPrefix}.bias"),
+            src.ReadF32($"{bnPrefix}.running_mean"), src.ReadF32($"{bnPrefix}.running_var"), eps: 1e-3f);
 
         return new MarbleNetConvBn
         {

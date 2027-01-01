@@ -21,6 +21,8 @@ public static class HifiGanKernels
 {
     public static float LeakyRelu(float v, float alpha = 0.1f) => v >= 0f ? v : v * alpha;
 
+    public static void ReluInPlace(float[] x) => TensorPrimitives.Max((ReadOnlySpan<float>)x, 0f, x);
+
     public static void LeakyReluInPlace(Span<float> x, float alpha = 0.1f)
     {
         int i = 0;

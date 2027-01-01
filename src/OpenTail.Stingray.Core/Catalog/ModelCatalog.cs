@@ -8,8 +8,17 @@ namespace OpenTail.Stingray.Core.Catalog;
 /// <param name="Size">Exact size in bytes.</param>
 public sealed record CatalogFile(string Repo, string Revision, string RepoPath, string Sha256, long Size)
 {
-    /// <summary>File name the file is stored under in the model home (the last path segment).</summary>
+    /// <summary>The file's own name (the last path segment).</summary>
     public string FileName => RepoPath[(RepoPath.LastIndexOf('/') + 1)..];
+
+    /// <summary>
+    /// The model's own folder in the model home, for a model whose files have the names that every model uses (<c>config.json</c>). Its files keep their
+    /// places in it. Without one a file lies in the model home itself.
+    /// </summary>
+    public string? Folder { get; init; }
+
+    /// <summary>Where the file is stored in the model home, with <c>/</c> between folders.</summary>
+    public string LocalPath => Folder is null ? FileName : $"{Folder}/{RepoPath}";
 
     /// <summary>Server root; only tests point it elsewhere.</summary>
     internal string BaseUrl { get; init; } = "https://huggingface.co";
@@ -33,7 +42,7 @@ public sealed record CatalogFile(string Repo, string Revision, string RepoPath, 
 /// <param name="RunTemplate">Command that uses the bundle; <c>{0}</c> is replaced by the main file's local path.</param>
 /// <param name="FamilyId">Entries sharing a family id are the same model line at different sizes or quantisations; a fallback never leaves the family.</param>
 /// <param name="Qualifications">What was actually checked, structured so code can read it (the free-text <paramref name="Evidence"/> stays for humans).</param>
-/// <param name="Engine">For speak entries: which synthesis engine reads the files (<c>piper</c>, <c>kokoro</c>). For transcribe entries: <c>parakeet</c>, or null for Whisper. Null for chat.</param>
+/// <param name="Engine">For speak entries: which synthesis engine reads the files (<c>piper</c>, <c>kokoro</c>). For transcribe entries: <c>parakeet</c>, <c>cohere</c>, or null for Whisper. Null for chat.</param>
 public sealed record CatalogEntry(
     string Id,
     string Task,
@@ -247,7 +256,32 @@ public static class ModelCatalog
             Evidence: "docs/STATUS.md, Parakeet TDT 0.6B v3: 13 clips in four languages against their published text",
             RunTemplate: "stingray transcribe <audio.wav> -m parakeet-v3",
             Engine: "parakeet"),
+
+        // The revision is the repo head on 2027-01-01; the checksums are those of the files that the tests ran on.
+        new(
+            Id: "cohere-transcribe-2-nano",
+            Task: "transcribe",
+            Why: "Fewer wrong words than parakeet-v3 and whisper-base on our 11-minute English meeting, with a time for every word. 14 languages. It does not translate.",
+            Files:
+            [
+                CohereNano("model.safetensors", "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14", 912_147_414),
+                CohereNano("config.json", "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95", 1_936),
+                CohereNano("processor_config.json", "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773", 1_187),
+                CohereNano("tokenizer.json", "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5", 1_816_684),
+                CohereNano("alignment_tokenizer/tokenizer.json", "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587", 1_639_617),
+            ],
+            Licence: "Apache-2.0",
+            LicenceNeedsConsent: false,
+            Hardware: "about 2 GB RAM, CPU only (measured peak 1.2 GB on a 26 s clip, 1.8 GB on an 11-minute recording, 2027-01-01)",
+            Speed: "a 26 s clip in 1.5 s, an 11-minute recording in 31-33 s on a Ryzen 7 5700G CPU (2027-01-01, other programs running)",
+            Evidence: "docs/STATUS.md, Cohere Transcribe 2 Nano: the makers' 28 clips give exactly their text and word times",
+            RunTemplate: "stingray transcribe <audio.wav> -m cohere-transcribe-2-nano",
+            Qualifications: [new("cpu", "transcribe", "tests/OpenTail.Stingray.Tests.Audio/Fixtures/CohereTranscribe/reference-en.json", "Exact, 102 of 102 tokens and 62 of 62 word times on two clips", "2027-01-01", "audio.cpp 4b3ff2cc")],
+            Engine: "cohere"),
     ];
+
+    private static CatalogFile CohereNano(string path, string sha256, long size) =>
+        new("CohereLabs/cohere-transcribe-2.0-nano", "d99838e261282b5198596c33d7a106ca66230ff0", path, sha256, size) { Folder = "cohere-transcribe-2-nano" };
 
     private static CatalogQualification Cpu(string golden, string result) => new("cpu", "chat",
         $"tests/OpenTail.Stingray.Tests.ForwardPass/Goldens/{golden}.golden.json", result, "2026-10-09", "llama-server 10306 (6b5c2efb4)");

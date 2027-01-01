@@ -1,6 +1,6 @@
 # Five popular speech models: port plan
 
-Owner, 2027-01-01: "we need a plan to add cover for all these", then "I want the new models to be added more at this stage. Do that first." Chatterbox is finished (2027-01-01); ticked boxes are done, the rest is not built. Why these five: [what audio.cpp covers beside us](2027-01-01-audio-cpp-coverage.md).
+Owner, 2027-01-01: "we need a plan to add cover for all these", then "I want the new models to be added more at this stage. Do that first." All five run (2027-01-01); ticked boxes are done, the open ones are extras. Why these five: [what audio.cpp covers beside us](2027-01-01-audio-cpp-coverage.md).
 
 Facts come from the models' own pages and files on Hugging Face and from the source of audio.cpp at `4b3ff2cc`, all read on 2027-01-01. What was not checked is marked *to verify*.
 
@@ -104,7 +104,7 @@ What it is: a 128-band spectrogram, 8 frames stacked, a transformer with 31 laye
 
 - [x] 2.1 Network on the reference's own 24 pieces: cosine 0.999998 or better, no chance differs by more than 0.013. The spectrogram agrees to 9 millionths. audio.cpp rounds the input of each product to bfloat16 and we do not; with and without that rounding our turns are the same, all 56,295 stretches of 10 ms.
 - [x] 2.2 Speaker memory over the 24 pieces: identical after each, value for value.
-- [x] 2.3 Turns: 99.8% of the speaking time is the same as audio.cpp's (222 turns, 216). Almost all of the difference is in two of the 24 pieces, where a chance stays close to one half for a few seconds.
+- [x] 2.3 Turns: 99.8% of the speaking time is the same as audio.cpp's (222 turns, 216). Almost all of the difference is in two of the 24 pieces, where a chance stays close to one half for a few seconds. Up to the sixth piece our chances differ from its by at most 0.007; there two candidates for the speaker memory score almost the same, each program keeps another one, and the chances drift apart (0.07 at most up to the 19th piece, 0.35 after it). Of the 166 stretches of 10 ms that change sides, 162 are within 0.05 of one half.
 - [x] 2.4 Check against known turns: a meeting of 644 s put together from six synthetic voices, 150 turns, some overlapping. Error 7.2% (missed 4.3, false 1.3, wrong person 1.6), audio.cpp 7.1% (4.5, 1.3, 1.3). 10.7 to 11.3 s, audio.cpp 16.1 to 17.3 s (three runs each in turn, provisional), 0.80 and 0.76 GB.
 - [ ] 2.4b The same on a recording of real people with known turns. None is at hand.
 - [x] 2.5 Together with Parakeet v3: of 1,935 words 1,878 went to the right person, 48 to another (most of them in three sentences that the model gives to someone else) and 9, at the edge of a turn, to nobody; these now go to the nearest speaker. Whisper gives longer segments and was not scored.
@@ -138,18 +138,22 @@ What it is: a 128-band spectrogram, a Conformer (24 layers, 768 wide in Nano, ro
 | Part | Have we got it? |
 |---|---|
 | Spectrogram, subsampling by 8, convolution part | yes, for Parakeet and Nemotron ASR |
-| Attention with rotary positions in a Conformer | no: ours uses relative positions; small |
+| Attention with rotary positions in a Conformer | built for it |
 | Decoder with cross attention | as in Whisper, with rotary positions |
-| Word times from the two heads, and the alignment | no: about 430 lines in audio.cpp |
+| Word times from the two heads, and the alignment | built for it |
 
 **A very good reference:** the maker ships 28 clips, two for each of 14 languages, with the exact text and word times that the original gives, in both transcript modes.
 
-- [ ] 4.1 Nano: encoder against the reference, then the decoder's tokens.
-- [ ] 4.2 The 28 clips: the same text for every clip. Differences are listed one by one.
-- [ ] 4.3 Word times on the same clips.
-- [ ] 4.4 Long recordings in pieces of up to 35 seconds, cut in quiet places; language detection; the verbatim and clean modes.
-- [ ] 4.5 Stored in 8 bits: text on the 28 clips again, speed and memory beside Parakeet and Whisper.
-- [ ] 4.6 The 2B model with the same code, in 8 bits (2.4 GB).
+- [x] 4.1 Nano (2027-01-01): every stage against audio.cpp on two clips, the encoder's result within 0.0006 (its largest value is 0.54), and the same 102 tokens.
+- [x] 4.2 The 28 clips: 28 of 28 texts as published.
+- [x] 4.3 Word times on the same clips: 953 of 953.
+- [x] 4.4 Long recordings in pieces of up to 35 seconds, cut in quiet places: a meeting of 644 s gives the same text as audio.cpp. Without a language the model finds it itself and does not say which.
+  - [ ] The "clean" writing mode is not offered: on the makers' clips it changes one of 28 texts, by a comma.
+- [x] 4.7 On offer everywhere: `stingray setup`, `transcribe` and `stt`, and the server (whole, streamed, subtitles, speaker names, three requests at once). Its files have the names that every model uses (`config.json`), so a catalogue model can now have its own folder in the model home.
+- [x] 4.8 Speed, provisional (the computer was busy; five runs each in turn): the 644 s in 30 to 33 s, once 47; audio.cpp 42 to 52. Peak memory 1.7 to 1.9 GB, audio.cpp 1.5. The weights go from the file to the kernels as they are, which took 2 s off the start and 0.25 GB off a short clip.
+- [x] 4.9 Code that Parakeet, Nemotron ASR, Citrinet and MarbleNet had each for themselves is now shared with this model. Parakeet (four files) and Citrinet give the same text and times as the build before on three recordings; the real-file tests of all four pass.
+- [ ] 4.5 Stored in 8 bits: text on the 28 clips again, speed and memory.
+- [ ] 4.6 The 2B model with the same code: a quick check only (owner, 2027-01-01).
 
 Left out at first: hotwords, beam search.
 
@@ -181,4 +185,4 @@ Left out: copying a voice through its codes as well (its encoder is a further 4 
 ## Decisions for the owner
 
 - [x] The order: Chatterbox, ZONOS3 Mini, Supertonic 3, Nemotron 3 Diarization, Cohere Transcribe 2, after the speed list (2027-01-01).
-- [ ] Cohere: is Nano enough, or is the 2B wanted as well? Until told otherwise: Nano first, then the 2B.
+- [x] Cohere: Nano, and the 2B as a quick check only (2027-01-01).

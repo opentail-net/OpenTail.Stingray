@@ -99,12 +99,12 @@ public sealed class DenseMatrix
         _ => otherwise,
     };
 
-    /// <summary>A matrix that is Q8_0 or Q4_K in its file already, used as it is: nothing is rounded again.</summary>
+    /// <summary>A matrix that is Q8_0, Q4_K, Q4_0 or bfloat16 in its file already, used as it is: nothing is rounded again.</summary>
     /// <param name="blocks">The rows one after the other.</param>
     public static DenseMatrix FromStored(byte[] blocks, DType type, int outDim, int inDim)
     {
         ArgumentNullException.ThrowIfNull(blocks);
-        if (AsStored(type, inDim) is not { } precision) throw new NotSupportedException($"A DenseMatrix does not take {inDim} inputs in {type} as they are.");
+        if ((type == DType.BFloat16 ? DensePrecision.NativeBf16 : AsStored(type, inDim)) is not { } precision) throw new NotSupportedException($"A DenseMatrix does not take {inDim} inputs in {type} as they are.");
         if (blocks.Length != outDim * DTypeInfo.ByteSize(inDim, type)) throw new ArgumentException($"{blocks.Length} bytes are not {outDim} x {inDim} values in {type}.", nameof(blocks));
         return new DenseMatrix(outDim, inDim, precision, null, blocks, type);
     }
@@ -121,6 +121,7 @@ public sealed class DenseMatrix
     {
         if (place.ElementCount != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{place.Name}' has {place.ElementCount} values instead of {outDim} x {inDim}.");
         if (AsStored(place.DType, inDim) is { } precision) return new DenseMatrix(outDim, inDim, precision, file, place);
+        if (place.DType == DType.BFloat16 && otherwise == DensePrecision.NativeBf16) return FromStored(file.GetTensorData(place).ToArray(), DType.BFloat16, outDim, inDim);
         if (place.DType == DType.Float16 && otherwise == DensePrecision.F16 && F16CNative.IsAvailable) return new DenseMatrix(outDim, inDim, otherwise, file, place);
         var data = new float[place.ElementCount];
         Dequantize.ToFloat32(file.GetTensorData(place), data, place.DType, place.ElementCount);

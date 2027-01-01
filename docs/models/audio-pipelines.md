@@ -24,6 +24,7 @@ Stingray's audio stack provides an integrated speech synthesis and recognition r
   - Encoder: 2-layer 1D convolutional downsampler followed by a standard Transformer encoder.
   - Decoder: Autoregressive Transformer with cross-attention over audio frames, producing text with word-level timestamps.
 - **NVIDIA NeMo Parakeet (FastConformer CTC & TDT):** Ultra-fast end-to-end conformer acoustic model with transducer decoding.
+- **Cohere Transcribe 2 Nano:** a Conformer with rotary positions and normalised queries and keys (24 layers, 768 wide), a text decoder of 4 layers, and two small heads that time every word: a CTC head aligns the finished text, a boundary head places each word's edges to 10 ms.
 - **FunASR Paraformer:** Non-autoregressive predictor-estimator architecture with FSMN memory blocks.
 - **Voice Activity Detection (VAD):** Integrated Silero VAD and MarbleNet for automatic speech segmentation and silence suppression.
 

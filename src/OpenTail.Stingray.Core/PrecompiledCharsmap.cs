@@ -13,7 +13,7 @@ namespace OpenTail.Stingray.Core;
 /// matching byte prefix is replaced; otherwise one valid UTF-8 scalar is copied, and an invalid byte
 /// becomes U+FFFD. Whitespace handling is left to the caller.
 /// </summary>
-internal sealed class PrecompiledCharsmap
+public sealed class PrecompiledCharsmap
 {
     private readonly uint[] _xcda;
     private readonly byte[] _replacements;
@@ -39,6 +39,7 @@ internal sealed class PrecompiledCharsmap
     private bool Leaf(uint index) => ((Node(index) >> 8) & 1) != 0;
     private uint Value(uint index) => Node(index) & ((1u << 31) - 1);
 
+    /// <summary>The text with the longest matching piece at each place replaced.</summary>
     public string Normalize(string text)
     {
         var input = Encoding.UTF8.GetBytes(text);

@@ -40,54 +40,12 @@ public static class ParakeetConformerEncoder
         return (x, logits, tEnc);
     }
 
-    // -----------------------------------------------------------------
-    // Subsampling: dw_striding, 3 stages, 8x time downsampling (and freq: 80 -> 10).
-    // Image layout throughout: IDX(c,h,w) = c*H*W + h*W + w, with W=freq axis (fast, ne0 in
-    // ggml), H=time axis (ne1). Weight layout (raw GGUF storage order, ne=[KW,KH,Cin,Cout]):
-    // idx = kw + kh*K + cin*K*K + cout*K*K*Cin.
-    // -----------------------------------------------------------------
+    /// <summary>An eighth of the frames (and of the bands: 80 to 10), projected to the encoder's width.</summary>
     private static (float[][] X, int TEnc) Subsample(ParakeetWeights w, float[] mel, int tMel)
     {
-        int nMels = w.NMels;
-        int c = w.SubsampleChannels;
-
-        // mel input as a 1-channel image: IDX(0,h=t,w=f) = t*nMels + f -- already matches mel's
-        // frame-major [T,NMels] layout directly (cin=1 collapses the channel term to zero).
-        var stage0 = ConformerKernels.Conv2d(mel, 1, tMel, nMels, w.PreConv0Weight, w.PreConv0Bias, c, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h1, out int w1);
-        ReluInPlace(stage0);
-
-        var stage1dw = ConformerKernels.DepthwiseConv2d(stage0, c, h1, w1, w.PreConv2Weight, w.PreConv2Bias, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h2, out int w2);
-        var stage1 = Pointwise(stage1dw, c, h2 * w2, w.PreConv3Weight, w.PreConv3Bias);
-        ReluInPlace(stage1);
-
-        var stage2dw = ConformerKernels.DepthwiseConv2d(stage1, c, h2, w2, w.PreConv5Weight, w.PreConv5Bias, kernel: 3, stride: 2, pad: 1, padEnd: 1, out int h3, out int w3);
-        var stage2 = Pointwise(stage2dw, c, h3 * w3, w.PreConv6Weight, w.PreConv6Bias);
-        ReluInPlace(stage2);
-
-        // permute(0,2,1,3) + flatten: feature[k] = channel*W3 + freq_w (channel-major).
-        int flatDim = c * w3;
-        var flat = new float[h3][];
-        for (int t = 0; t < h3; t++)
-        {
-            var row = new float[flatDim];
-            for (int ch = 0; ch < c; ch++)
-                for (int fw = 0; fw < w3; fw++)
-                    row[ch * w3 + fw] = stage2[ch * h3 * w3 + t * w3 + fw];
-            flat[t] = row;
-        }
-
-        var output = Batched(flat, w.PreOut);
-
-        return (output, h3);
-    }
-
-    /// <summary>1x1 convolution: every place of the image is one time step.</summary>
-    private static float[] Pointwise(float[] x, int channels, int size, float[] weight, float[] bias) =>
-        HifiGanKernels.Conv1dPadded(x, channels, size, weight, bias, channels, kernel: 1, dilation: 1, pad: 0);
-
-    private static void ReluInPlace(float[] x)
-    {
-        TensorPrimitives.Max((ReadOnlySpan<float>)x, 0f, x);
+        var rows = ConformerKernels.Subsample(mel, tMel, w.NMels, new(w.PreConv0Weight, w.PreConv0Bias, w.PreConv2Weight, w.PreConv2Bias, w.PreConv3Weight, w.PreConv3Bias,
+            w.PreConv5Weight, w.PreConv5Bias, w.PreConv6Weight, w.PreConv6Bias), HifiGanKernels.ReluInPlace, pad: 1, padEnd: 1, out int frames);
+        return (Batched(rows, frames, w.PreOut), frames);
     }
 
     // -----------------------------------------------------------------
@@ -217,9 +175,15 @@ public static class ParakeetConformerEncoder
     /// <summary>All frames through one packed linear as a single batched SGEMM.</summary>
     private static float[][] Batched(float[][] rows, ParakeetLinear linear)
     {
-        int m = rows.Length, inDim = linear.InDim, outDim = linear.OutDim;
-        var x = new float[m * inDim];
-        for (int r = 0; r < m; r++) rows[r].AsSpan(0, inDim).CopyTo(x.AsSpan(r * inDim, inDim));
+        int inDim = linear.InDim;
+        var x = new float[rows.Length * inDim];
+        for (int r = 0; r < rows.Length; r++) rows[r].AsSpan(0, inDim).CopyTo(x.AsSpan(r * inDim, inDim));
+        return Batched(x, rows.Length, linear);
+    }
+
+    private static float[][] Batched(float[] x, int m, ParakeetLinear linear)
+    {
+        int outDim = linear.OutDim;
         var y = new float[m * outDim];
         linear.Forward(x, y, m);
         var output = new float[m][];

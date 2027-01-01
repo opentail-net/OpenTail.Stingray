@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using OpenTail.Stingray.Audio;
+using OpenTail.Stingray.Audio.CohereTranscribe;
 using OpenTail.Stingray.Audio.Parakeet;
 using OpenTail.Stingray.Audio.Whisper;
 using OpenTail.Stingray.Core.Catalog;
 
 namespace OpenTail.Stingray.Server;
 
-/// <summary>Supplies the pipeline for one speech-to-text request: Whisper, or Parakeet when the request names it.</summary>
+/// <summary>Supplies the pipeline for one speech-to-text request: Whisper, or Parakeet or Cohere Transcribe when the request names it.</summary>
 internal interface IWhisperPipelineProvider
 {
     /// <summary>
@@ -36,6 +37,7 @@ internal sealed class InstalledWhisperPipelineProvider : IWhisperPipelineProvide
     private readonly Func<ModelHome> _home;
     private readonly ConcurrentDictionary<string, Lazy<WhisperGgmlModel>> _weights = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Lazy<ParakeetWeights>> _parakeet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<CohereTranscribePipeline>> _cohere = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The catalog id of the voice route's preferred model.</summary>
     internal const string PreferredVoiceModel = "parakeet-v3";
@@ -73,6 +75,8 @@ internal sealed class InstalledWhisperPipelineProvider : IWhisperPipelineProvide
         if (entry.Engine == "parakeet")
             return ParakeetPipeline.FromSharedWeights(_parakeet.GetOrAdd(path,
                 p => new Lazy<ParakeetWeights>(() => new ParakeetWeights(p), LazyThreadSafetyMode.ExecutionAndPublication)).Value);
+        if (entry.Engine == "cohere") // it keeps nothing between recordings and has nothing to dispose, so all requests share one
+            return _cohere.GetOrAdd(path, p => new Lazy<CohereTranscribePipeline>(() => CohereTranscribePipeline.Load(p), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         var weights = _weights.GetOrAdd(path, p => new Lazy<WhisperGgmlModel>(
             () => p.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase) ? WhisperGgmlModel.LoadFromGguf(p) : WhisperGgmlModel.Load(p),
             LazyThreadSafetyMode.ExecutionAndPublication));
