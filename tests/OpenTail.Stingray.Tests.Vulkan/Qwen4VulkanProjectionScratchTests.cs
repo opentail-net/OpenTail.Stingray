@@ -8,6 +8,74 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanProjectionScratchTests
 {
+    [Fact]
+    public unsafe void Bf16SharedAndRoutedPrefillMatchReference()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        const int cols = 32, hidden = 16, tokens = 3, experts = 2;
+        static ushort[] Weights(int length, float phase) => Enumerable.Range(0, length)
+            .Select(i => (ushort)(BitConverter.SingleToUInt32Bits(0.1f * MathF.Sin(i * 0.19f + phase)) >> 16)).ToArray();
+        ushort[] gate = Weights(experts * hidden * cols, 0.1f), up = Weights(experts * hidden * cols, 1.1f);
+        ushort[] down = Weights(experts * cols * hidden, 2.1f);
+        float[] input = Enumerable.Range(0, tokens * cols).Select(i => MathF.Cos(i * 0.11f)).ToArray();
+        float[] routeWeights = [0.7f, 0.3f, 0.6f, 0.4f, 0.8f, 0.2f];
+        int[] routeExperts = [0, 1, 1, 0, 0, 1];
+        static float[] Project(ushort[] w, int expert, int rows, int columns, ReadOnlySpan<float> x)
+        {
+            float[] y = new float[rows];
+            for (int r = 0; r < rows; r++)
+            {
+                double sum = 0;
+                for (int c = 0; c < columns; c++)
+                    sum += (double)BitConverter.UInt32BitsToSingle((uint)w[(expert * rows + r) * columns + c] << 16) * x[c];
+                y[r] = (float)sum;
+            }
+            return y;
+        }
+        float[] Expert(int e, ReadOnlySpan<float> x)
+        {
+            float[] g = Project(gate, e, hidden, cols, x), u = Project(up, e, hidden, cols, x);
+            for (int i = 0; i < hidden; i++) g[i] = g[i] / (1 + MathF.Exp(-g[i])) * u[i];
+            return Project(down, e, cols, hidden, g);
+        }
+        static void Match(float[] expected, float[] actual)
+        {
+            for (int i = 0; i < expected.Length; i++) Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, 0.00002f);
+        }
+        fixed (ushort* g = gate, u = up, d = down)
+        {
+            var gi = new GgufTensorInfo("gate", 3, [cols, hidden, experts], DType.BFloat16, 0);
+            var di = new GgufTensorInfo("down", 3, [hidden, cols, experts], DType.BFloat16, 0);
+            var gr = new Qwen4ExpTensorRef("gate", gi, (byte*)g);
+            var ur = new Qwen4ExpTensorRef("up", gi, (byte*)u);
+            var dr = new Qwen4ExpTensorRef("down", di, (byte*)d);
+            using var mixers = new Qwen4VulkanMixers(gpu, 1024 * 1024);
+            float[] shared = new float[tokens * cols], routed = new float[tokens * cols];
+            Assert.True(mixers.TrySharedBatch(Qwen4VulkanExperts.Slice(gr, 0, 0, hidden),
+                Qwen4VulkanExperts.Slice(ur, 0, 0, hidden), Qwen4VulkanExperts.Slice(dr, 0, 0, cols),
+                input, shared, tokens, cols, hidden, cols));
+            Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, 3, 6], [0, 3, 4, 1, 2, 5],
+                routeWeights, input, routed, tokens, 2, cols, hidden));
+            for (int t = 0; t < tokens; t++)
+            {
+                var x = input.AsSpan(t * cols, cols);
+                Match(Expert(0, x), shared.AsSpan(t * cols, cols).ToArray());
+                float[] expected = new float[cols];
+                for (int k = 0; k < 2; k++)
+                {
+                    var result = Expert(routeExperts[t * 2 + k], x);
+                    for (int c = 0; c < cols; c++) expected[c] += routeWeights[t * 2 + k] * result[c];
+                }
+                Match(expected, routed.AsSpan(t * cols, cols).ToArray());
+            }
+            Assert.Equal(1, mixers.SharedBatchCalls);
+            Assert.Equal(1, mixers.RoutedBatchCalls);
+        }
+    }
+
     [Theory]
     [InlineData(35, 19)]
     [InlineData(256, 64)]

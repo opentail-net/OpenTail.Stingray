@@ -109,6 +109,18 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             return true;
         }
     }
+    private static bool SupportsBatch(Qwen4ExpTensorRef weight, int cols) =>
+        weight.DType == DType.BFloat16 ||
+        (cols % 256 == 0 && weight.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K);
+
+    private void ProjectBatch(Tensor output, Tensor input, Qwen4VulkanProjection weight, int tokens, int cols, int rows)
+    {
+        if (weight.WeightType == DType.BFloat16)
+            gpu.SgemmBf16Full(output, input, weight.DeviceWeight, tokens, cols, rows);
+        else
+            gpu.SgemmQuant(output, input, weight.DeviceWeight, tokens, cols, rows, weight.WeightType);
+    }
+
     private (int Cols, int Hidden, int Rows) _batchShape;
 
     /// <summary>Runs routed expert tiles and combines their rows on the device in top-k order.</summary>
@@ -116,10 +128,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         List<int> experts, int[] counts, int[] pairOf, float[] weights, float[] input, float[] output,
         int tokens, int topK, int cols, int hidden)
     {
-        static bool Type(Qwen4ExpTensorRef w) =>
-            w.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K;
-        if (tokens < 2 || topK < 1 || cols % 256 != 0 || hidden % 256 != 0
-            || !Type(gate) || !Type(up) || !Type(down) || experts.Count == 0
+        if (tokens < 2 || topK < 1 || !SupportsBatch(gate, cols) || !SupportsBatch(up, cols)
+            || !SupportsBatch(down, hidden) || experts.Count == 0
             || (long)tokens * topK * cols > 16 * 1024 * 1024) return false;
         int first = experts[0];
         var g0 = Qwen4VulkanExperts.Slice(gate, first, 0, hidden);
@@ -167,10 +177,10 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
                     }
                     batch.HostInput.AsSpan(n * cols).Clear();
                     gpu.UploadInto(batch.Input, batch.HostInput);
-                    gpu.SgemmQuant(batch.Gate, batch.Input, g.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, g.WeightType);
-                    gpu.SgemmQuant(batch.Up, batch.Input, u.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, u.WeightType);
+                    ProjectBatch(batch.Gate, batch.Input, g, BatchWorkspace.Tokens, cols, hidden);
+                    ProjectBatch(batch.Up, batch.Input, u, BatchWorkspace.Tokens, cols, hidden);
                     gpu.SiLuMul(batch.Gate, batch.Up);
-                    gpu.SgemmQuant(batch.Output, batch.Gate, d.DeviceWeight, BatchWorkspace.Tokens, hidden, cols, d.WeightType);
+                    ProjectBatch(batch.Output, batch.Gate, d, BatchWorkspace.Tokens, hidden, cols);
                     gpu.UploadInto(_routeIds!, MemoryMarshal.Cast<int, float>(_routeTileIds.AsSpan(0, n)));
                     gpu.Qwen4RouteCombine(batch.Output, _routePairs!, _routeIds!, _routeWeights!, _routeOutput!,
                         cols, n, topK, reduce: false);
@@ -190,7 +200,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     {
         static bool Shape(Qwen4ExpTensorRef w, int cols, int rows) =>
             w.Info.Dimensions.Length == 2 && w.Info.Dimensions[0] == cols && w.Info.Dimensions[1] == rows
-            && w.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K && cols % 256 == 0;
+            && SupportsBatch(w, cols);
         if (tokens < 2 || !Shape(gate, cols, hidden) || !Shape(up, cols, hidden) || !Shape(down, hidden, rows)
             || gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize > capacityBytes
             || gate.Info.ByteSize > int.MaxValue || up.Info.ByteSize > int.MaxValue || down.Info.ByteSize > int.MaxValue)
@@ -215,10 +225,10 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
                 input.AsSpan(at * cols, count * cols).CopyTo(batch.HostInput);
                 if (count < BatchWorkspace.Tokens) batch.HostInput.AsSpan(count * cols).Clear();
                 gpu.UploadInto(batch.Input, batch.HostInput);
-                gpu.SgemmQuant(batch.Gate, batch.Input, g.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, g.WeightType);
-                gpu.SgemmQuant(batch.Up, batch.Input, u.DeviceWeight, BatchWorkspace.Tokens, cols, hidden, u.WeightType);
+                ProjectBatch(batch.Gate, batch.Input, g, BatchWorkspace.Tokens, cols, hidden);
+                ProjectBatch(batch.Up, batch.Input, u, BatchWorkspace.Tokens, cols, hidden);
                 gpu.SiLuMul(batch.Gate, batch.Up);
-                gpu.SgemmQuant(batch.Output, batch.Gate, d.DeviceWeight, BatchWorkspace.Tokens, hidden, rows, d.WeightType);
+                ProjectBatch(batch.Output, batch.Gate, d, BatchWorkspace.Tokens, hidden, rows);
                 gpu.Download(batch.Output, batch.HostOutput);
                 batch.HostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
             }
