@@ -564,14 +564,17 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         return logits;
     }
 
-    private EncodedPicture ProjectQwenVideoChunk(QwenVideoInput video, int a, int b, int grid, int index) =>
-        _qwenVideoChunks.GetOrEncode(index, () =>
+    private EncodedPicture ProjectQwenVideoChunk(QwenVideoInput video, int a, int b, int grid, int index, int[]? key = null)
+    {
+        EncodedPicture Encode()
         {
             var picture = _qwenVideoProject!(video, a, b);
             if (picture.Nx != grid || picture.Ny != grid)
                 throw new InvalidOperationException($"Qwen video chunk grid does not match {grid}x{grid}.");
             return picture;
-        });
+        }
+        return key is null ? _qwenVideoChunks.GetOrEncode(index, Encode) : _qwenVideoChunks.GetOrEncode(key, Encode);
+    }
 
     // Use the picture prefill path's logical token keys and rotary-position accounting for video chunks.
     private ReadOnlySpan<float> PrefillCachedQwenVideos(int[] tokens, IReadOnlyList<QwenVideoInput> videos,
@@ -587,7 +590,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
         const int chunkMarker = -1; // internal only, replaced by content keys before prefill
         var flat = new List<int>();
         var pictures = new List<EncodedPicture>();
-        var chunks = new List<(QwenVideoInput Video, int A, int B, int Grid, int Index, int VideoIndex)>();
+        var chunks = new List<(QwenVideoInput Video, int A, int B, int Grid, int Index, int[] Key)>();
         int videoIndex = 0;
         void Text(int token) { flat.Add(token); replay?.Add(token); }
         foreach (int token in tokens)
@@ -597,7 +600,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             var video = videos[videoIndex++];
             int grid = video.Side / _qwenVideoStride;
             var segments = VideoPromptLayout.Segments(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
-            _qwenVideoChunks.Begin(video);
+            int[][] keys = QwenVideoChunkCache.Describe(video);
             int index = 0;
             foreach (var segment in segments)
             {
@@ -610,8 +613,9 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                 int a = segment.Frames![0], b = segment.Frames.Length > 1 ? segment.Frames[1] : a;
                 // The bank can restore this chunk without projecting it. Its grid and content key
                 // suffice to plan the logical positions before the actual projection is needed.
-                pictures.Add(new EncodedPicture([], grid, grid) { Key = _qwenVideoChunks.ChunkKey(index) });
-                chunks.Add((video, a, b, grid, index++, videoIndex - 1));
+                pictures.Add(new EncodedPicture([], grid, grid) { Key = keys[index] });
+                chunks.Add((video, a, b, grid, index, keys[index]));
+                index++;
                 Text(open);
                 flat.Add(chunkMarker);
                 if (replay is not null)
@@ -620,16 +624,10 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
             }
         }
         var (sequence, placed) = QwenPicturePrompt.Expand(flat, chunkMarker, pictures);
-        int activeVideo = -1;
         EncodedPicture Project(int pictureIndex)
         {
             var chunk = chunks[pictureIndex];
-            if (activeVideo != chunk.VideoIndex)
-            {
-                _qwenVideoChunks.Begin(chunk.Video);
-                activeVideo = chunk.VideoIndex;
-            }
-            return ProjectQwenVideoChunk(chunk.Video, chunk.A, chunk.B, chunk.Grid, chunk.Index);
+            return ProjectQwenVideoChunk(chunk.Video, chunk.A, chunk.B, chunk.Grid, chunk.Index, chunk.Key);
         }
         return PrefillWithPictures(sequence, placed, ct, out endPos, out reused, recordMtp: recordMtp, projectPicture: Project, recordDSpark: recordDSpark);
     }

@@ -21,16 +21,19 @@ internal sealed class QwenVideoChunkCache(long budgetBytes = 64L * 1024 * 1024)
     private readonly LinkedList<Entry> _recent = new();
     private long _bytes;
 
-    public void Begin(QwenVideoInput video)
+    public void Begin(QwenVideoInput video) => _keys = Describe(video);
+
+    /// <summary>Computes the content keys once for planning and subsequent projection.</summary>
+    public static int[][] Describe(QwenVideoInput video)
     {
         var frames = VideoPromptLayout.Chunks(VideoPromptLayout.Parts(video.FramesChw.Count, video.Fps));
-        int[][] keys = frames.Select((indices, index) => CreateChunkKey(video, index, indices)).ToArray();
-        _keys = keys;
+        return frames.Select((indices, index) => CreateChunkKey(video, index, indices)).ToArray();
     }
 
-    public EncodedPicture GetOrEncode(int index, Func<EncodedPicture> encode)
+    public EncodedPicture GetOrEncode(int index, Func<EncodedPicture> encode) => GetOrEncode(_keys[index], encode);
+
+    public EncodedPicture GetOrEncode(int[] key, Func<EncodedPicture> encode)
     {
-        int[] key = _keys[index];
         if (_entries.TryGetValue(key, out var node))
         {
             _recent.Remove(node);

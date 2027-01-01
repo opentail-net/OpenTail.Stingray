@@ -87,6 +87,26 @@ public sealed class QwenVideoChunkCacheTests
     }
 
     [Fact]
+    public void PlannedKeysRemainUsableAfterSelectingAnotherVideo()
+    {
+        var cache = new QwenVideoChunkCache();
+        var first = new QwenVideoInput([[1], [2], [3]], 1, 4);
+        var other = new QwenVideoInput([[4], [5], [6]], 1, 4);
+        int[][] planned = QwenVideoChunkCache.Describe(first);
+        int calls = 0;
+        EncodedPicture Encode() => new([++calls], 1, 1);
+        var saved = cache.GetOrEncode(planned[0], Encode);
+        cache.Begin(other);
+        var different = cache.GetOrEncode(0, Encode);
+        Assert.Same(saved.Soft, cache.GetOrEncode(planned[0], Encode).Soft);
+        Assert.NotSame(different.Soft, saved.Soft);
+        Assert.Equal(2, calls);
+        cache.Begin(first);
+        Assert.Equal(planned[1], cache.ChunkKey(1));
+        Assert.Same(saved.Soft, cache.GetOrEncode(0, Encode).Soft);
+    }
+
+    [Fact]
     public void ReusesAlternatingVideosAndEvictsLeastRecentlyUsedWithinBudget()
     {
         var cache = new QwenVideoChunkCache(2 * sizeof(float));
