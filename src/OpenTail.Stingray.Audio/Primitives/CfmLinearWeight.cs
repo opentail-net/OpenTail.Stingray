@@ -54,10 +54,13 @@ public sealed class CfmLinearWeight
     /// (bias-add is negligible next to the matmul and IComputeBackend has no fused bias-add).</summary>
     public unsafe void GpuMatMul(IComputeBackend backend, float* inputMatrix, int t, float* outputMatrix, float* bias = null)
     {
-        if (_f32 is not { } w) throw new InvalidOperationException("GpuMatMul requires an F32-backed CfmLinearWeight.");
-
         if (_gpuWeight is null || !ReferenceEquals(_gpuBackend, backend))
         {
+            if (_f32 is not { } w)
+            {
+                w = new float[_f16Bits!.Length];
+                TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<short, Half>(_f16Bits), w);
+            }
             _gpuWeight = backend.Upload(w, TensorShape.D1(w.Length), exact: true);
             _gpuBackend = backend;
         }

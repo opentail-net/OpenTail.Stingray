@@ -21,6 +21,23 @@ public sealed class ParlerT5GpuResidencyParityTests
         catch { return null; }
     }
 
+    /// <summary>The path of <c>--backend vulkan</c>: one product at a time, with weights that are kept in 16 bits.</summary>
+    [Fact]
+    public void Forward_IsTheSameOnTheGraphicsProcessor()
+    {
+        string? modelPath = FindRepoFile("models/parler-tts-mini-v1.safetensors");
+        if (modelPath is null) Assert.Skip("modelPath not found (checkpoint or fixture missing).");
+        using var vulkan = TryCreateVulkan();
+        if (vulkan is null) Assert.Skip("vulkan not found (checkpoint or fixture missing).");
+        using var loader = SafetensorsLoader.Open(modelPath);
+        var weights = new T5EncoderWeights(loader);
+        int[] tokens = [37, 25, 19, 27, 9, 45, 8, 1];
+        float[] processor = [.. T5Encoder.Forward(weights, tokens, backend: null).SelectMany(row => row)];
+        float[] graphics = [.. T5Encoder.Forward(weights, tokens, backend: vulkan).SelectMany(row => row)];
+        float alike = System.Numerics.Tensors.TensorPrimitives.CosineSimilarity(processor, graphics);
+        Assert.True(alike > 0.99999f, $"cosine {alike}");
+    }
+
     [Fact]
     public void EncodeGpu_MatchesForwardCpu_Numerically()
     {

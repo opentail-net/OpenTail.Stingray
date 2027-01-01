@@ -32,7 +32,10 @@ internal sealed class YuE2LanguageModel : IDisposable
     /// <param name="scores">What the model expects next, for every word of the vocabulary.</param>
     public void Read(int[] words, out float[] scores)
     {
-        scores = _pass.Prefill(words, _length).ToArray();
+        // While it writes, only the words that may come next are scored, from the state. After a text every word is.
+        _pass.SkipOutputProjection = false;
+        try { scores = _pass.Prefill(words, _length).ToArray(); }
+        finally { _pass.SkipOutputProjection = true; }
         _length += words.Length;
     }
 
