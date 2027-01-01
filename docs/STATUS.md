@@ -249,29 +249,29 @@ Runs GGUF and SafeTensors models on CPU (AVX2/AVX-512 SIMD) and GPU (Vulkan comp
 
 ## Our voices against the C++ programs (2027-01-01)
 
-**Of 14 voices, ours is faster on 10, level on 1 (Higgs) and behind on 2 (Orpheus, Bark Small); MeloTTS has no fair comparison.** Seconds of work per second of speech on a Ryzen 7 5700G, processor only, without
+**Of 14 voices, ours is faster on 8, level on 2 (VoxCPM2, Higgs) and behind on 3 (MOSS Nano, Orpheus, Bark Small); MeloTTS has no fair comparison.** Seconds of work per second of speech on a Ryzen 7 5700G, processor only, without
 loading the model; lower is better. How it was measured, every run, and what the gaps mean: [the full page](4-performance/audio/2027-01-01-voices-ours-and-cpp.md).
 
 | Voice | Ours | C++ | Result | C++ program |
 |---|---|---|---|---|
-| MOSS Nano | 0.51 | 3.3 to 3.7 | **ours, 6.5 to 7.3 times** | audio.cpp |
 | Kokoro | 0.34 | 0.97 to 1.04 | **ours, about 3 times** | CrispASR |
-| NeuTTS | 0.68 | 1.8 | **ours, 2.6 times** | audio.cpp |
+| NeuTTS | 0.68 | 1.8 to 1.9 | **ours, 2.7 times** | audio.cpp |
 | Piper | 0.23 | 0.51 | **ours, 2.2 times** (C++ words garbled) | CrispASR |
-| VibeVoice 1.5B | 2.24 | 3.9 to 4.6 | **ours, 1.7 to 2 times** (C++ words wrong) | audio.cpp |
+| VibeVoice 1.5B | 2.24 | 4.2 to 4.8 | **ours, 1.9 to 2.1 times** (C++ words wrong) | audio.cpp |
 | Fish Speech S2 Pro | 5.5 | 9.1 | **ours, 1.7 times** | s2.cpp |
-| VoxCPM2 | 2.5 to 2.9 | 3.3 to 3.8 | **ours, 1.3 times** | audio.cpp |
 | Chatterbox Turbo | 1.5 to 1.75 * | 1.8 to 2.4 | **ours, 1.2 to 1.4 times** | CrispASR |
-| OmniVoice | 3.4 to 3.7 | 4.2 to 4.7 | **ours, 1.2 times** | audio.cpp |
-| VibeVoice 7B | 7.1 | 8.6 | **ours, 1.2 times** (C++ first words wrong) | audio.cpp |
-| Higgs v3 | 2.89 | 2.8 | level | audio.cpp |
+| OmniVoice | 3.4 to 3.7 | 4.8 | **ours, 1.3 to 1.4 times** | audio.cpp |
+| VibeVoice 7B | 7.1 | 9.9 | **ours, 1.4 times** (C++ first words wrong) | audio.cpp |
+| VoxCPM2 | 2.5 to 2.9 | 3.0 | level, ours slightly ahead | audio.cpp |
+| Higgs v3 | 2.89 | 3.1 to 3.2 | level, ours slightly ahead | audio.cpp |
 | Orpheus, speech tokens per second (**higher** is better) | 17.3 * | 19.4 | **C++, 12%** | llama.cpp |
+| MOSS Nano | 0.48 to 0.50 * | 0.20 to 0.23 | **C++, 2.1 to 2.5 times** (its version of September took 3.3 to 3.7) | audio.cpp |
 | Bark Small | 4.1 to 4.5 *; 2.9 to 3.3 * in our 8-bit mode, which is off by default | 2.8, 8-bit | **C++, 1.5 to 1.6 times** (C++ words wrong or missing); nearly level in 8 bits | CrispASR |
 | MeloTTS | 0.38 * | 0.6 | not comparable: the C++ clips are noise, and it is a different model | CrispASR |
 
 \* Ours measured on 2027-01-01. The other times of ours are from December 2026 and were not taken on the same day as the C++ ones; differences below a fifth mean little.
 
-**The audio.cpp times come from its version of 5 September 2026 (`5e64ee6`), 1,294 changes behind the one of 31 December. They will be taken again with the new one.**
+The audio.cpp times were taken on 2027-01-01 with its version of 31 December 2026 (`4b3ff2cc`).
 
 Still to measure: Qwen3-TTS, F5-TTS, Parler, Dia, CosyVoice 2, Kyutai, Phonon. What audio.cpp covers beside us: [the comparison](2-coverage/2027-01-01-audio-cpp-coverage.md).
 

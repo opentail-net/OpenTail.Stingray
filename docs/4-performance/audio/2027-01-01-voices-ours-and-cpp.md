@@ -6,18 +6,18 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 
 | Voice | Ours | C++ | Who is ahead | C++ program | C++ runs |
 |---|---|---|---|---|---|
-| MOSS Nano 100M, Q8_0 | 0.51 | 3.32 and 3.73 | **ours, 6.5 to 7.3 times** | audio.cpp | 16.7 s for 5.04 s, 11.9 s for 3.20 s |
-| NeuTTS 2E | 0.68 | 1.84 and 1.79 | **ours, 2.6 to 2.7 times** | audio.cpp | 7.8 s for 4.24 s, 7.9 s for 4.40 s |
+| NeuTTS 2E | 0.68 | 1.88 and 1.83 | **ours, 2.7 to 2.8 times** | audio.cpp | 8.0 s for 4.24 s, 8.0 s for 4.40 s |
 | Kokoro 82M, Q8_0 | 0.34 | 0.97 and 1.04 | **ours, 2.9 to 3.1 times** | CrispASR | 4.8 s for 4.90 s, 5.0 s for 4.78 s |
 | Piper (lessac, medium) | 0.23 | 0.51 and 0.51 | **ours, 2.2 times** | CrispASR | 2.1 s for 4.11 s, 1.9 s for 3.70 s; its spoken AI notice left out; words garbled |
-| VibeVoice 1.5B, Q8_0 | 2.24 | 3.89 and 4.55 | **ours, 1.7 to 2.0 times** | audio.cpp | 14.5 s for 3.73 s, 22.5 s for 4.93 s (seed 1); both clips have wrong words |
+| VibeVoice 1.5B, Q8_0 | 2.24 | 4.76 and 4.24 | **ours, 1.9 to 2.1 times** | audio.cpp | 17.8 s for 3.73 s, 20.9 s for 4.93 s (seed 1); both clips have wrong words |
 | Fish Speech S2 Pro, Q8_0 | 5.5 | 9.1 | **ours, 1.7 times** | s2.cpp | 36.0 s for 3.95 s, one sentence |
 | MeloTTS | 0.37 to 0.39 (2027-01-01) | 0.63 and 0.60 | no fair comparison | CrispASR | 1.6 s for 2.53 s, 1.4 s for 2.40 s; both clips are noise, and its model is English v2 while ours is zh_en |
 | Chatterbox Turbo, Q4_K | 1.67 to 1.75 and 1.50 (2027-01-01) | 1.9 to 2.4 and 1.76 to 1.79 | **ours, 1.2 to 1.4 times** | CrispASR | 7.6 to 9.5 s for 4.00 s, 8.1 to 8.2 s for 4.60 s |
-| VoxCPM2, Q8_0 | 2.5 to 2.9 | 3.3, 3.5 and 3.8 | **ours, 1.3 times** | audio.cpp | one sentence, seeds 11, 42 and 1, in turn with ours |
-| OmniVoice | 3.4 to 3.7 | 4.2 to 4.7 | **ours, 1.2 times** | audio.cpp | one sentence, seeds 21, 42, 1 and 2 |
-| Higgs Audio v3 4B, Q8_0 | 2.89 | 2.79 and 2.80 | level | audio.cpp | 11.2 s for 4.00 s, 11.4 s for 4.08 s |
-| VibeVoice 7B, Q8_0 | 7.1 | 8.62 | **ours, 1.2 times** | audio.cpp | 56.3 s for 6.53 s (seed 1), one sentence, its first words wrong |
+| OmniVoice | 3.4 to 3.7 | 4.84 and 4.78 | **ours, 1.3 to 1.4 times** | audio.cpp | 16.3 s and 16.1 s for 3.36 s, one sentence, seeds 21 and 42 |
+| VibeVoice 7B, Q8_0 | 7.1 | 9.89 | **ours, 1.4 times** | audio.cpp | 64.6 s for 6.53 s (seed 1), one sentence, its first words wrong |
+| VoxCPM2, Q8_0 | 2.5 to 2.9 | 3.04 and 3.03 | level, ours slightly ahead | audio.cpp | 12.6 s for 4.16 s, 13.1 s for 4.32 s |
+| Higgs Audio v3 4B, Q8_0 | 2.89 | 3.06 and 3.16 | level, ours slightly ahead | audio.cpp | 12.2 s for 4.00 s, 12.9 s for 4.08 s |
+| MOSS Nano 100M, Q8_0 | 0.48 to 0.50 (2027-01-01) | 0.20 and 0.20, seed 1: 0.23 and 0.22 | **C++, 2.1 to 2.5 times** | audio.cpp | 0.65 s for 3.20 s, twice; 0.87 s for 3.84 s, 0.75 s for 3.36 s |
 | Bark Small | 4.07 and 4.52 (2027-01-01), full precision | 2.77 and 2.77, Q8_0 | **C++, 1.5 to 1.6 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
 
 Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
@@ -32,6 +32,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## What the gaps show
 
+- **MOSS Nano: audio.cpp made it about 16 times faster** between its versions of 5 September (3.32 and 3.73) and 31 December 2026, and passed us. The words are right in all four of its clips. What it changed has not been looked at yet. Its other voices
+  moved by no more than about a fifth, up or down.
 - **Bark Small.** Our own 8-bit mode (`STINGRAY_TTS_BARK_Q8=1`, off by default) takes 2.87 (34.5 s for 11.99 s, its second sentence missing) and 3.27 (16.8 s for 5.13 s), against 4.07 and 4.52 in full precision and CrispASR's 2.77.
   CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
@@ -43,11 +45,11 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## How it was measured
 
-- **The audio.cpp times come from its version of 5 September 2026 (`5e64ee6`), 1,294 changes behind the one of 31 December. They will be taken again with the new one.**
+- **audio.cpp** is its version of 31 December 2026 (`4b3ff2cc`), built here in release mode for the processor. All its voices were timed on 2027-01-01. The older times with its version of 5 September (`5e64ee6`) are in this page's history.
 - **The sentences** are those of the Nautilus voice cards: "The meeting starts at nine tomorrow morning. Please bring your notes." (narration) and "Wow, that was a wonderful surprise! I can't believe we made it."
   (expression). VoxCPM2 and OmniVoice were compared on a sentence of their own, see the [log](../PerformanceLeague-LOG.md).
-- **C++:** `examples/audio.cpp`, revision `5e64ee6`, `audiocpp_cli --backend cpu --threads 8 --metrics`, its own `wall_ms`, the same model file as ours, seed 42. One run a sentence.
+- **C++:** `audiocpp_cli --backend cpu --threads 8 --metrics`, its own `wall_ms`, the same model file as ours, seed 42. One run a sentence.
   `examples/CrispASR`, revision `f9678a44`, `--gpu-backend cpu -t 8`, from the end of loading to the finished file by its log; `examples/s2.cpp`, revision `bf17508`, 8 threads, the times it prints.
-- **Words:** Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct.
+- **Words:** Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MOSS Nano, MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct.
 - **Ours** are the times on the cards (narration, seed 42 where the voice takes one), from December 2026, unless a date says otherwise. They were not taken on the same day as the C++ ones. Some cards carry older, slower times: MeloTTS says 2.27, Chatterbox Turbo 2.01, Orpheus 7.7 and Bark Small 4.8; for these four today's times are used.
 - A voice says a sentence at its own pace, so compare the time for each second of speech and not the seconds alone. Differences below a fifth mean little.
