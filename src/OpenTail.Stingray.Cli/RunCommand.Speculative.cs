@@ -357,19 +357,10 @@ public sealed partial class RunCommand
             AnsiConsole.MarkupLine($"[yellow]Note:[/] generation capped at {maxNew} tokens by the context window.");
 
         sw.Restart();
-        int generated = 0;
-        int totalDecoded = 0;
-        bool inThinking = false;
-        var streamDec = new Utf8StreamDecoder();
-        bool hideThinking = s.HideThinking;
-        spec.Decode(maxNew, sp.StopTokenIds ?? [], token =>
-        {
-            if (EmitToken(token, tok, streamDec, ref inThinking, hideThinking)) generated++;
-            totalDecoded++;
-        });
-        var tail = streamDec.Flush();
-        if (!(hideThinking && inThinking)) Console.Write(tail);
-        if (inThinking) Console.Write("\x1b[0m");
+        var reply = new ReplyWriter(tok, tokens, s.HideThinking);
+        spec.Decode(maxNew, sp.StopTokenIds ?? [], reply.Write);
+        reply.End();
+        int generated = reply.Visible, totalDecoded = reply.Total;
         var decodeMs = sw.Elapsed.TotalMilliseconds;
 
         Console.WriteLine();
@@ -425,19 +416,10 @@ public sealed partial class RunCommand
                 Math.Min(target.MaxSeqLen, draft?.MaxSeqLen ?? int.MaxValue) - tokens.Count - s.SpecLookahead - 1);
 
             sw.Restart();
-            int generated = 0;
-            int totalDecoded = 0;
-            bool inThinking = false;
-            var streamDec = new Utf8StreamDecoder();
-            bool hideThinking = s.HideThinking;
-            spec.Decode(maxNew, sp.StopTokenIds ?? [], token =>
-            {
-                if (EmitToken(token, tok, streamDec, ref inThinking, hideThinking)) generated++;
-                totalDecoded++;
-            });
-            var tail = streamDec.Flush();
-            if (!(hideThinking && inThinking)) Console.Write(tail);
-            if (inThinking) Console.Write("\x1b[0m");
+            var reply = new ReplyWriter(tok, tokens, s.HideThinking);
+            spec.Decode(maxNew, sp.StopTokenIds ?? [], reply.Write);
+            reply.End();
+            int generated = reply.Visible, totalDecoded = reply.Total;
             var decodeMs = sw.Elapsed.TotalMilliseconds;
 
             Console.WriteLine();
@@ -549,19 +531,10 @@ public sealed partial class RunCommand
         int verifyLenCap = DSparkDecoder.ResolveVerifyLen(s.DSparkVerifyLen, s_speculation);
 
         sw.Restart();
-        int generated = 0;
-        int totalDecoded = 0;
-        bool inThinking = false;
-        var streamDec = new Utf8StreamDecoder();
-        bool hideThinking = s.HideThinking;
-        decoder.Decode(maxNew, sp.StopTokenIds ?? [], token =>
-        {
-            if (EmitToken(token, tok, streamDec, ref inThinking, hideThinking)) generated++;
-            totalDecoded++;
-        }, minConfidence, verifyLenCap);
-        var tail = streamDec.Flush();
-        if (!(hideThinking && inThinking)) Console.Write(tail);
-        if (inThinking) Console.Write("\x1b[0m");
+        var reply = new ReplyWriter(tok, tokens, s.HideThinking);
+        decoder.Decode(maxNew, sp.StopTokenIds ?? [], reply.Write, minConfidence, verifyLenCap);
+        reply.End();
+        int generated = reply.Visible, totalDecoded = reply.Total;
         var decodeMs = sw.Elapsed.TotalMilliseconds;
 
         Console.WriteLine();
@@ -595,7 +568,7 @@ public sealed partial class RunCommand
     {
         rejectReason = null;
         // With thinking on, MTP runs on qwen4exp when no thinking budget is set: the budget needs a forced close token,
-        // which speculative decoding cannot insert (EmitToken handles the reasoning markers as in the plain loop).
+        // which speculative decoding cannot insert (ReplyWriter handles the reasoning markers as in the plain loop).
         bool reasoningOk = noThinking || (maxThinkingTokens <= 0 && mtpFwd is Qwen4ExpForwardPass);
         bool envDisabled = !s_speculation.MtpEnabled;
         bool eligible = mtpFwd is not null
@@ -669,9 +642,7 @@ public sealed partial class RunCommand
                 "(each ring slot costs ~150 MiB VRAM on 27B-class models).");
     }
 
-    // MTP self-speculative decode path. Reuses the same UTF-8 streaming + EmitToken
-    // logic as the baseline DecodeLoop but drives token emission via MtpDecoder.
-    // Requires --no-thinking, so no thinking-mode bookkeeping here.
+    // MTP self-speculative decode path: MtpDecoder drives the tokens, and the reply is written as in DecodeLoop.
     private static (int generated, int totalDecoded, float acceptanceRate, long accepted, long emitted) DecodeLoopMtp(
         IForwardPass mtpFwd, IReadOnlyList<int> promptTokens, ReadOnlySpan<float> initialLogits,
         GgufTokenizer tok, SamplingParams sp, bool hideThinking, bool verbosePromptLogging = false, Random? rng = null)
@@ -684,10 +655,7 @@ public sealed partial class RunCommand
         if (!MtpDecoder.HeadCanFollow(mtpFwd, promptTokens.Count)) mtpDec.DecodeWithoutHead();
         else mtpFwd.PrefillMtp(promptTokens, 0);
 
-        var streamDec = new Utf8StreamDecoder();
-        bool inThinking = false;
-        int generated = 0;
-        int totalDecoded = 0;
+        var reply = new ReplyWriter(tok, promptTokens, hideThinking);
 
         // Materialize stop ids once (MtpDecoder takes ReadOnlySpan<int>).
         int[] stopIds = sp.StopTokenIds ?? [];
@@ -695,9 +663,8 @@ public sealed partial class RunCommand
         mtpDec.Decode(sp.MaxNewTokens, stopIds.AsSpan(), next =>
         {
             if (verbosePromptLogging)
-                Console.Error.WriteLine($"[DBG] tok={totalDecoded} next={next}('{tok.Decode([next])}')");
-            totalDecoded++;
-            if (EmitToken(next, tok, streamDec, ref inThinking, hideThinking)) generated++;
+                Console.Error.WriteLine($"[DBG] tok={reply.Total} next={next}('{tok.Decode([next])}')");
+            reply.Write(next);
         }, pMin: sp.SpecDraftPMin, draftN: MtpDecoder.ResolveDraftN(sp.SpecDraftNMax, s_speculation, mtpFwd),
            ct: CancellationToken.None, sampling: sp.Temperature > 0f ? sp : null, rng: rng);
 
@@ -705,13 +672,9 @@ public sealed partial class RunCommand
             Console.Error.WriteLine(
                 $"[mtp] copied {mtpDec.CopyAccepted}/{mtpDec.CopyDrafted}; phase ms: draft={mtpDec.DraftMs:F0} verify={mtpDec.VerifyMs:F0} commit={mtpDec.CommitMs:F0}");
 
-        // Flush the UTF-8 decoder tail, applying the same hide-thinking gate as DecodeLoop.
-        var tail = streamDec.Flush();
-        if (!(hideThinking && inThinking))
-            Console.Write(tail);
-        if (inThinking) Console.Write("\x1b[0m");
+        reply.End();
 
-        return (generated, totalDecoded, mtpDec.AcceptanceRate, mtpDec.TotalDraftsAccepted, mtpDec.TotalDraftsEmitted);
+        return (reply.Visible, reply.Total, mtpDec.AcceptanceRate, mtpDec.TotalDraftsAccepted, mtpDec.TotalDraftsEmitted);
     }
 
     // Accept llama.cpp's "draft-mtp" alongside the shorter "mtp" so existing command

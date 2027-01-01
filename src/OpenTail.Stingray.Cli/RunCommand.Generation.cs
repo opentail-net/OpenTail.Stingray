@@ -80,7 +80,7 @@ public sealed partial class RunCommand
         else
         {
             (generated, totalDecoded) =
-                DecodeLoop(forward, logits, tokens.Count, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens, toolCapture, repeatLastN: s.RepeatLastN, prompt: tokens);
+                DecodeLoop(forward, logits, tokens, tokens.Count, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens, toolCapture, repeatLastN: s.RepeatLastN);
         }
         var decodeMs = sw.Elapsed.TotalMilliseconds;
 
@@ -141,9 +141,9 @@ public sealed partial class RunCommand
                 var logits = prefill(tokens);
 
                 var (_, totalDecoded) = DecodeLoop(
-                    forward, logits, tokens.Count, tok, turnSp, rng,
+                    forward, logits, tokens, tokens.Count, tok, turnSp, rng,
                     hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens,
-                    sink: onText, cancellation: ct, repeatLastN: s.RepeatLastN, prompt: tokens);
+                    sink: onText, cancellation: ct, repeatLastN: s.RepeatLastN);
 
                 return totalDecoded;
             });
@@ -181,7 +181,7 @@ public sealed partial class RunCommand
             var logits = prefill(tokens);
 
             sw.Restart();
-            var (generated, totalDecoded) = DecodeLoop(forward, logits, tokens.Count, tok, turnSp, rng, hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens, repeatLastN: s.RepeatLastN, prompt: tokens);
+            var (generated, totalDecoded) = DecodeLoop(forward, logits, tokens, tokens.Count, tok, turnSp, rng, hideThinking: s.HideThinking, maxThinkingTokens: s.MaxThinkingTokens, repeatLastN: s.RepeatLastN);
             var decodeMs = sw.Elapsed.TotalMilliseconds;
 
             Console.WriteLine();
@@ -197,6 +197,7 @@ public sealed partial class RunCommand
     private static (int generated, int totalDecoded) DecodeLoop(
         Func<int, int, ReadOnlySpan<float>> forward,
         ReadOnlySpan<float> initialLogits,
+        IReadOnlyList<int> prompt,
         int startPos,
         GgufTokenizer tok,
         SamplingParams sp,
@@ -208,14 +209,11 @@ public sealed partial class RunCommand
         Action<string>? sink = null,
         CancellationToken cancellation = default,
         int repeatLastN = 64,
-        bool graniteDiagnostic = false,
-        IReadOnlyList<int>? prompt = null)
+        bool graniteDiagnostic = false)
     {
         var logits = initialLogits;
-        var addressed = prompt is null ? null : AddressedReply.For(tok, prompt);
-        int generated = 0;
-        int totalDecoded = 0;
-        bool inThinking = false;
+        var reply = new ReplyWriter(tok, prompt, hideThinking, sink);
+        var (openThinking, closeThinking) = tok.ReasoningTokens;
         int thinkingTokenCount = 0;
         // Presence/frequency count the WHOLE completion (OpenAI), so history may only be trimmed to
         // the repetition window when neither is active — which is the common case, so the usual
@@ -233,7 +231,6 @@ public sealed partial class RunCommand
         float effectiveRepetition = repeatLastN == 0 ? 1.0f : sp.RepetitionPenalty;
         int samplerRepeatLastN = repeatLastN < 0 ? 0 : repeatLastN;
         var recentTokens = new List<int>(Math.Min(historyCap, 256));
-        var streamDec = new Utf8StreamDecoder();
         // Tool-call grammar constraint (issue #374): start each response from the watching state so
         // a reused instance serves this generation fresh. No-op when no constraint is attached.
         sp.Constraint?.Reset();
@@ -257,11 +254,11 @@ public sealed partial class RunCommand
                 }
                 : sp;
             int next;
-            if (inThinking && maxThinkingTokens > 0 && thinkingTokenCount >= maxThinkingTokens && s_endThinkTokenId > 0)
+            if (reply.InThinking && maxThinkingTokens > 0 && thinkingTokenCount >= maxThinkingTokens && closeThinking > 0)
             {
                 // Force </think> to exit a runaway reasoning block; the close tag still
                 // goes through forward() below so the model continues from the post-think state.
-                next = s_endThinkTokenId;
+                next = closeThinking;
             }
             else
             {
@@ -292,89 +289,18 @@ public sealed partial class RunCommand
             sp.Constraint?.Accept(next);
             captureTokens?.Add(next);
             // Counter resets on each <think> open (in case the model opens multiple blocks)
-            // and counts every token emitted while inThinking is true on entry, including
+            // and counts every token emitted while the reply is in its reasoning on entry, including
             // the boundary tokens themselves — that keeps the budget predictable: N tokens
             // of reasoning content trip the force-close on iteration N+1.
-            if (next == s_thinkTokenId) thinkingTokenCount = 0;
-            else if (inThinking) thinkingTokenCount++;
-            if (addressed?.Hides(next) != true && EmitToken(next, tok, streamDec, ref inThinking, hideThinking, sink)) generated++;
-            totalDecoded++;
+            if (next == openThinking) thinkingTokenCount = 0;
+            else if (reply.InThinking) thinkingTokenCount++;
+            reply.Write(next);
             recentTokens.Add(next);
             if (recentTokens.Count > historyCap) recentTokens.RemoveAt(0);
             if (profDecode) OpenTail.Stingray.Engine.DecodeProfileTimers.AddNonTrunk(System.Diagnostics.Stopwatch.GetTimestamp() - nonTrunkStart);
             logits = forward(next, startPos + i);
         }
-        // When hiding reasoning, the decoder may still hold an in-thinking tail —
-        // flush it through the same gate so nothing leaks to stdout.
-        var tail = streamDec.Flush();
-        if (!(hideThinking && inThinking))
-        {
-            if (sink is null) Console.Write(tail);
-            else if (tail.Length > 0) sink(tail);
-        }
-        // Style reset is stdout-only; a sink receives plain text.
-        if (inThinking && sink is null) Console.Write(AnsiCodes.Esc + "[0m");
-        return (generated, totalDecoded);
-    }
-
-    /// <summary>
-    /// Writes <paramref name="next"/> to <paramref name="sink"/> (stdout when null), handling the
-    /// &lt;think&gt;/&lt;/think&gt; boundary tokens and dim-styling everything inside. Returns true when
-    /// the emitted token counts toward the visible decode total (i.e. not a thinking-mode token
-    /// and not a boundary marker).
-    /// </summary>
-    /// <param name="sink">
-    /// Receives decoded text instead of stdout. The interactive TUI passes its own sink so tokens
-    /// stream into the transcript; ANSI styling is suppressed for sinks since the TUI applies its
-    /// own styling per transcript role.
-    /// </param>
-    private static bool EmitToken(int next, GgufTokenizer tok, Utf8StreamDecoder streamDec, ref bool inThinking, bool hideThinking = false, Action<string>? sink = null)
-    {
-        void Emit(string text)
-        {
-            if (sink is null) Console.Write(text);
-            else if (text.Length > 0) sink(text);
-        }
-
-        // Styling escapes are stdout-only; a sink receives plain text.
-        void EmitStyle(string ansi)
-        {
-            if (sink is null) Console.Write(ansi);
-        }
-
-        // Reasoning boundary tokens are always consumed (never printed), with the state flip
-        // gated on the current mode so a malformed double-open or a bare close — e.g. Gemma 4's
-        // post-tool prompt primes <|channel>, so the answer pass emits a lone <channel|> with no
-        // open — is swallowed rather than rendered as a literal marker (issue #304).
-        if (next == s_thinkTokenId)
-        {
-            if (!inThinking)
-            {
-                inThinking = true;
-                // No trailing \n: the model often emits its own leading newline inside the block,
-                // and a double break before the reasoning starts looks noisy.
-                EmitStyle(AnsiCodes.Esc + "[2m");
-                Emit("[Thinking...] ");
-            }
-            return false;
-        }
-        if (next == s_endThinkTokenId)
-        {
-            if (inThinking)
-            {
-                inThinking = false;
-                EmitStyle(AnsiCodes.Esc + "[0m");
-                Emit(((char)10).ToString());
-            }
-            return false;
-        }
-        // Stream through the same UTF-8 decoder regardless of mode so multibyte
-        // sequences split across thinking/visible boundaries stay intact. When
-        // hideThinking is set we still consume the bytes (so the decoder stays in
-        // sync across the boundary) but discard the rendered output.
-        var rendered = streamDec.Append(tok.DecodeBytes(next));
-        if (!(hideThinking && inThinking))
-            Emit(rendered);
-        return !inThinking;
+        reply.End();
+        return (reply.Visible, reply.Total);
     }
 }

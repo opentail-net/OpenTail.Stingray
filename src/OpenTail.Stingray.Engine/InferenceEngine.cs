@@ -642,13 +642,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     {
         if (sp.MaxThinkingTokens <= 0 || sp.ThinkingDisabled || _fwd is not Qwen4ExpForwardPass || thinkId < 0 || endThinkId < 0)
             return false;
-        bool inThinking = false;
-        foreach (int t in promptTokens)
-        {
-            if (t == thinkId) inThinking = true;
-            else if (t == endThinkId) inThinking = false;
-        }
-        return inThinking;
+        return OpenThinking.AtEndOf(promptTokens, thinkId, endThinkId);
     }
 
     private static int CountTokens(int[] tokens, int id)
@@ -1872,13 +1866,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         // primes <think> starts inside it), boundary tokens consumed and never emitted, state flipped only on a
                         // valid transition. A no-thinking request keeps everything as text and swallows stray markers.
                         bool mtpRouteThinking = thinkingEnabled && !requestReasoningOff;
-                        bool mtpInThinking = false;
-                        if (mtpRouteThinking)
-                            foreach (int pt in tokens)
-                            {
-                                if (pt == thinkId) mtpInThinking = true;
-                                else if (pt == endThinkId) mtpInThinking = false;
-                            }
+                        bool mtpInThinking = mtpRouteThinking && OpenThinking.AtEndOf(tokens, thinkId, endThinkId);
 
                         void MtpEmit(int tok)
                         {
@@ -2021,15 +2009,7 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                     // would route the model's "Here's a thinking process:" preamble into
                     // the content stream instead of the reasoning stream.
                     var addressed = AddressedReply.For(_tokenizer, tokens);
-                    bool inThinking = addressed?.InThought ?? false;
-                    if (thinkingEnabled && addressed is null)
-                    {
-                        foreach (int tok in tokens)
-                        {
-                            if (tok == thinkId) inThinking = true;
-                            else if (tok == endThinkId) inThinking = false;
-                        }
-                    }
+                    bool inThinking = addressed?.InThought ?? OpenThinking.AtEndOf(tokens, thinkId, endThinkId);
                     int thinkingCount = 0;
                     var recentTokens = sp.HasHistoryPenalty ? new List<int>(Math.Min(sp.MaxNewTokens, 64)) : null;
 

@@ -2026,15 +2026,7 @@ public sealed class ContinuousBatchingEngine : IInferenceEngine, IContinuousBatc
         // reasoning models append a bare `<think>` token to the generation prompt
         // via their chat template, so the model is already inside a reasoning
         // block before the first sampled token.
-        bool promptInThinking = false;
-        if (_thinkingEnabled)
-        {
-            foreach (int tok in p.Tokens)
-            {
-                if (tok == _thinkTokenId) promptInThinking = true;
-                else if (tok == _endThinkTokenId) promptInThinking = false;
-            }
-        }
+        bool promptInThinking = _thinkingEnabled && OpenThinking.AtEndOf(p.Tokens, _thinkTokenId, _endThinkTokenId);
 
         req.Telemetry.PrefillEndTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         var seq = new ActiveSeq

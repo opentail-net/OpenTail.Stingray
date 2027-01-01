@@ -360,7 +360,7 @@ public sealed partial class RunCommand
 
         sw.Restart();
         var (generated, totalDecoded) =
-            DecodeLoop(fwd.Forward, logits, pos, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens,
+            DecodeLoop(fwd.Forward, logits, allTokens, pos, tok, sp, rng, s.VerbosePrompt, s.HideThinking, s.MaxThinkingTokens,
                 repeatLastN: s.RepeatLastN, graniteDiagnostic: graniteDiagnostic);
         var decodeMs = sw.Elapsed.TotalMilliseconds;
 

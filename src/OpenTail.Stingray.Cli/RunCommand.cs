@@ -388,7 +388,6 @@ public sealed partial class RunCommand : Command<RunCommand.Settings>
                 ?? throw new InvalidOperationException($"Model '{modelPath}' does not have a valid tokenizer.");
             s_jinja = tokenizer.ChatTemplate;
             s_hasLlama3Headers = tokenizer.SpecialTokens.ContainsKey("<|start_header_id|>");
-            (s_thinkTokenId, s_endThinkTokenId) = tokenizer.ReasoningTokens;
             s_noThinking = ResolveThinkingOff(s_arch, settings.Thinking, settings.NoThinking);
 
             nGpuLayers = resolvedPlan.GpuLayers;
@@ -494,8 +493,6 @@ public sealed partial class RunCommand : Command<RunCommand.Settings>
     // Effective "thinking off" state: --no-thinking OR a model whose recommended config
     // disables reasoning (Gemma 4 E4B-it is not a reasoning model). Set during model load.
     private static bool s_noThinking;
-    private static int s_thinkTokenId = -1;    // <think> token for any model using the <think>/</think> special-token convention
-    private static int s_endThinkTokenId = -1; // </think> token for any model using the <think>/</think> special-token convention
     internal static JinjaChatTemplate? s_jinja;  // parsed from GGUF tokenizer.chat_template
     // Tool definitions loaded from --tools (template-facing object graph: a list of
     // {type, function:{…}} dicts), rendered into the chat template's `tools` variable. Null
