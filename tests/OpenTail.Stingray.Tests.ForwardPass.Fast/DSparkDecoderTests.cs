@@ -232,6 +232,38 @@ public sealed class DSparkDecoderTests
     }
 
     [Fact]
+    public void Diagnostics_CountTrimmedProposalsAndReset()
+    {
+        var (decoder, target, draft) = Setup();
+        draft.Script.Enqueue(([6, 7, 8], [0f, 1f, 1f]));
+        draft.Script.Enqueue(([7, 8, 9], [0f, 1f, 1f]));
+        List<int> emitted = [];
+        decoder.Decode(3, [], emitted.Add, minConfidence: 0.5f);
+
+        Assert.Equal(new[] { 5, 6, 7 }, emitted);
+        Assert.Equal(new[] { 1, 1, 1 }, target.VerifyLengths);
+        Assert.Equal(6, decoder.TotalDraftsProposed);
+        Assert.Equal(3, decoder.VerificationSteps);
+        Assert.Equal(0, decoder.TotalDraftsEmitted);
+        Assert.Equal(0, decoder.TotalDraftsAccepted);
+
+        target.ResetCache();
+        target.Prefill(new int[4]);
+        decoder.Initialize(4, TapChainForwardPass.Logits(5));
+        Assert.Equal(0, decoder.TotalDraftsProposed);
+        Assert.Equal(0, decoder.VerificationSteps);
+        Assert.Equal(0, decoder.DraftMs);
+        Assert.Equal(0, decoder.VerifyMs);
+        Assert.Equal(0, decoder.CommitMs);
+
+        decoder.Decode(2, [], _ => { });
+        Assert.Equal(3, decoder.TotalDraftsProposed);
+        Assert.Equal(1, decoder.TotalDraftsEmitted);
+        Assert.Equal(1, decoder.TotalDraftsAccepted);
+        Assert.Equal(1, decoder.VerificationSteps);
+    }
+
+    [Fact]
     public void VerifyLenCap_LimitsEveryBatch()
     {
         var (decoder, target, _) = Setup();

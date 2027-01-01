@@ -208,6 +208,8 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 >   2026-12-31: Opt-in Qwen DSpark picture requests now reuse complete picture-prefix snapshots and restore their charged tap rows. A synthetic two-picture checkpoint regression passed 1/1 with zero skips (MCP receipt 53cc645d80c3474cb7b1fde11c5028ad), checking changed-picture boundaries and warm/cold tap and output parity. Video DSpark still streams; real projector latency and trained draft performance remain unmeasured.
 >   2026-12-31: Opt-in Qwen DSpark video requests now reuse complete temporal-chunk snapshots and restore their target taps. A synthetic three-frame checkpoint regression passed 1/1 with zero skips (MCP receipt d8543c604aca4172a651d2a8bfdc83f7), checking changed later and first frames plus warm/cold tap and output parity. The existing MTP changed-frame regression passed 1/1 (receipt a0fb966fedaf4252a6cc940fe3741d64). Real video encoder and trained draft latency remain unmeasured.
 
+>   2027-01-01: DSpark diagnostics now report raw proposed tokens and verification steps alongside accepted/verified drafts and phase times. The opt-in engine trace also reports steps when confidence trimming removes every draft. A synthetic regression covers full trimming, budget caps and counter reset. Release builds of the focused test project and CLI succeeded; 14/14 decoder tests passed with zero skips (MCP receipt aaf4597f752b48ea82bd3de62485be0b). Trained-draft latency remains unmeasured.
+
 Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
 
 ## Not doing (carried from P2)

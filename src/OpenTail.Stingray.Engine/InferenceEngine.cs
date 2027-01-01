@@ -1777,11 +1777,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                                 new GenerateChunk(GenerateChunkKind.Text, textFlushDs));
 
                         if (Environment.GetEnvironmentVariable("STINGRAY_TRACE_DSPARK") == "1"
-                            && dsDec.TotalDraftsEmitted > 0)
+                            && dsDec.VerificationSteps > 0)
                         {
                             Console.Error.WriteLine(
                                 $"[InferenceEngine] DSpark: {dsDec.TotalDraftsAccepted}/{dsDec.TotalDraftsEmitted} " +
                                 $"drafts accepted ({dsDec.AcceptanceRate:P1}); " +
+                                $"proposed={dsDec.TotalDraftsProposed} verify-steps={dsDec.VerificationSteps}; " +
                                 $"phase ms draft={dsDec.DraftMs:F0} verify={dsDec.VerifyMs:F0} commit={dsDec.CommitMs:F0}");
                         }
 

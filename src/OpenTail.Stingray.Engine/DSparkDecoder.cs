@@ -34,6 +34,8 @@ public sealed class DSparkDecoder
     private bool _hasSavedArgmax;
     private float[] _tapScratch = [];
 
+    private long _totalDraftsProposed;
+    private long _verificationSteps;
     private long _totalDraftsEmitted;
     private long _totalDraftsAccepted;
     private readonly Stopwatch _phaseSw = new();
@@ -47,6 +49,11 @@ public sealed class DSparkDecoder
     /// <summary>Milliseconds spent in rollback + draft context refresh.</summary>
     public double CommitMs { get; private set; }
 
+    /// <summary>Draft tokens produced before confidence and budget caps.</summary>
+    public long TotalDraftsProposed => _totalDraftsProposed;
+    /// <summary>Target verification calls, including single-token steps.</summary>
+    public long VerificationSteps => _verificationSteps;
+    /// <summary>Draft tokens submitted for verification after caps.</summary>
     public long TotalDraftsEmitted => _totalDraftsEmitted;
     public long TotalDraftsAccepted => _totalDraftsAccepted;
     public float AcceptanceRate =>
@@ -121,6 +128,7 @@ public sealed class DSparkDecoder
         _draft.ResetContext();
         AppendTapsRange(0, promptLength);
 
+        _totalDraftsProposed = _verificationSteps = 0;
         _totalDraftsEmitted = 0;
         _totalDraftsAccepted = 0;
         DraftMs = VerifyMs = CommitMs = 0;
@@ -185,6 +193,7 @@ public sealed class DSparkDecoder
                         $"confidences for {proposal.Tokens.Length} tokens; the confidence trim needs one per draft.");
 
                 kDraft = proposal.Tokens.Length;
+                _totalDraftsProposed += kDraft;
                 if (minConfidence > 0f)
                 {
                     int confident = 0;
@@ -210,6 +219,7 @@ public sealed class DSparkDecoder
             if (argmaxFast) verifyArgmax = _target.BatchVerifyArgmax(tokens, P);
             else            batch = VerifyTokens(tokens, P);
             VerifyMs += _phaseSw.Elapsed.TotalMilliseconds;
+            _verificationSteps++;
 
             int Target(int pos) => argmaxFast ? verifyArgmax![pos].Index : ArgMax(batch![pos]);
 
