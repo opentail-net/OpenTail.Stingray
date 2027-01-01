@@ -8,7 +8,7 @@ namespace OpenTail.Stingray.Engine;
 internal sealed unsafe class Qwen4VulkanHc(VulkanBackend gpu, bool roundQ8Activations = false) : IDisposable
 {
     private Tensor? _res, _block, _inject, _transformX, _transformW, _transformOut;
-    private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024);
+    private readonly Qwen4VulkanMixers _projections = new(gpu, 512L * 1024 * 1024, shareProjectionScratch: true);
     private float[] _xn = [], _lo = [], _activated = [], _gates = [];
     private float[] _batchInput = [], _batchMixed = [], _batchInject = [], _batchBoth = [];
     private float[] _roundedInput = [];

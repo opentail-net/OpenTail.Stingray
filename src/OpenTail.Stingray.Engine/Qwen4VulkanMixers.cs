@@ -5,13 +5,15 @@ using System.Runtime.InteropServices;
 namespace OpenTail.Stingray.Engine;
 
 /// <summary>Bounded device cache for Qwen4 single-token projection matrices.</summary>
-internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes) : IDisposable
+internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityBytes, bool shareProjectionScratch = false) : IDisposable
 {
     private readonly Dictionary<(nint Ptr, int Rows, int Cols, DType Type),
         LinkedListNode<((nint, int, int, DType) Key, Qwen4VulkanProjection Projection, long Bytes)>> _entries = [];
     private readonly LinkedList<((nint, int, int, DType) Key, Qwen4VulkanProjection Projection, long Bytes)> _lru = new();
     private readonly Lock _gate = new();
     private long _bytes;
+    private readonly Qwen4VulkanProjectionScratch? _scratch = shareProjectionScratch ? new(gpu) : null;
+    internal int ProjectionWorkspaceCount => _scratch?.WorkspaceCount ?? 0;
     private bool _disposed;
     private BatchWorkspace? _batch;
     private Tensor? _routePairs, _routeIds, _routeWeights, _routeOutput;
@@ -256,6 +258,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     public bool TryShared(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down,
         ReadOnlySpan<float> input, Span<float> output)
     {
+        // This path keeps multiple device outputs alive at once.
+        if (_scratch is not null) return false;
         if (gate.Info.Dimensions.Length != 2 || up.Info.Dimensions.Length != 2 || down.Info.Dimensions.Length != 2
             || !Qwen4VulkanExperts.Supports(gate.DType) || !Qwen4VulkanExperts.Supports(up.DType) || !Qwen4VulkanExperts.Supports(down.DType))
             return false;
@@ -298,7 +302,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             _bytes -= last.Value.Bytes;
             last.Value.Projection.Dispose();
         }
-        var projection = new Qwen4VulkanProjection(gpu, weight);
+        var projection = new Qwen4VulkanProjection(gpu, weight, _scratch);
         var entry = _lru.AddFirst((key, projection, bytes));
         _entries.Add(key, entry);
         _bytes += bytes;
@@ -312,6 +316,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             if (_disposed) return;
             _disposed = true;
             foreach (var entry in _lru) entry.Projection.Dispose();
+            _scratch?.Dispose();
             if (_hasProjectionInput) gpu.Free(_projectionInput);
             if (_hasProjectionOutput) gpu.Free(_projectionOutput);
             _batch?.Dispose();

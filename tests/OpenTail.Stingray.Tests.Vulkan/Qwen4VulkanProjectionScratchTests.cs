@@ -133,6 +133,15 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.True(mixers.TryProjectBatch(firstWeight, input, batch, 3, cols, rows));
             for (int t = 0; t < 3; t++)
                 Match(Reference(weights, input.AsSpan(t * cols, cols)), batch.AsSpan(t * rows, rows).ToArray());
+            // A one-weight cache forces eviction while the shape workspace survives.
+            using var shared = new Qwen4VulkanMixers(gpu, info.ByteSize, shareProjectionScratch: true);
+            Assert.True(shared.TryProject(firstWeight, input.AsSpan(0, cols), actual));
+            Match(Reference(weights, input.AsSpan(0, cols)), actual);
+            Assert.True(shared.TryProject(secondWeight, input.AsSpan(0, cols), actual));
+            Match(Reference(other, input.AsSpan(0, cols)), actual);
+            Assert.True(shared.TryProject(firstWeight, input.AsSpan(0, cols), actual));
+            Match(Reference(weights, input.AsSpan(0, cols)), actual);
+            Assert.Equal(1, shared.ProjectionWorkspaceCount);
             first.Reload(secondWeight);
             first.Project(input.AsSpan(0, cols), actual);
             Match(Reference(other, input.AsSpan(0, cols)), actual);
