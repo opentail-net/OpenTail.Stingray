@@ -29,7 +29,8 @@ public sealed class Qwen4VulkanTimingTests
             .Take(8).ToArray();
         Assert.Equal(8, tokens.Length);
         using var output = new Qwen4VulkanProjection(gpu, tensors.Output);
-        using var experts = new Qwen4VulkanExperts(gpu);
+        using var experts = new Qwen4VulkanExperts(gpu, deviceActivation:
+            Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT") == "1");
         using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024);
         using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
         using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
