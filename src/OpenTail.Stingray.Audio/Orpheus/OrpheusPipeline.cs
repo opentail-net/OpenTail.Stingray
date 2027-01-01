@@ -47,6 +47,8 @@ public class OrpheusPipeline : ITextToSpeechPipeline
     private static readonly int[] PromptEndTokens = [128009, 128260, 128261, 128257];
     private const int StopToken = 49158;
     private const int CustomTokenBaseOffset = 128266;
+    /// <summary>All text comes before it; the ends of a speech and the sound tokens come after.</summary>
+    private const int FirstControlToken = 128000;
 
     private static readonly int[] SlotToCodebook = [0, 1, 2, 2, 1, 2, 2];
 
@@ -151,7 +153,7 @@ public class OrpheusPipeline : ITextToSpeechPipeline
         {
             var cpu = new CpuBackend();
             backend = cpu;
-            fwd = new ForwardPass(_model, cpu, hp, maxContextLength: ctxSize);
+            fwd = new ForwardPass(_model, cpu, hp, maxContextLength: ctxSize) { ScoredTokens = FirstControlToken.. };
         }
 
         _backend = backend;

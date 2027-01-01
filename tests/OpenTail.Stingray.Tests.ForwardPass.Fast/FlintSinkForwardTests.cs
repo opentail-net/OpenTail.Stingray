@@ -59,6 +59,32 @@ public sealed class FlintSinkForwardTests : IDisposable
         Assert.Equal(tokens.Length, count);
     }
 
+    /// <summary>With only some tokens scored, those have the scores of a whole run and the others cannot be chosen, in the prompt and in a step after it.</summary>
+    [Theory]
+    [InlineData(5, 11)]
+    [InlineData(0, 3)]
+    [InlineData(9, Vocab)]
+    public void ScoredTokens_LeavesTheirScoresAsTheyAre(int from, int to)
+    {
+        using var model = GgufModel.Open(Build("some.gguf", sinkValue: null));
+        var hp = ArchitectureModelResolver.ResolveHyperparams(model.Metadata);
+        using var backend = new CpuBackend();
+        using var all = new Engine.ForwardPass(model, backend, hp);
+        using var some = new Engine.ForwardPass(model, backend, hp) { ScoredTokens = from..to };
+        int[] tokens = [3, 7, 1, 9];
+        Check(all.Prefill(tokens), some.Prefill(tokens));
+        Check(all.Forward(2, tokens.Length), some.Forward(2, tokens.Length));
+        Assert.Throws<ArgumentOutOfRangeException>(() => some.ScoredTokens = 0..(Vocab + 1));
+
+        void Check(ReadOnlySpan<float> whole, ReadOnlySpan<float> part)
+        {
+            Assert.Equal(Vocab, part.Length);
+            for (int i = 0; i < Vocab; i++)
+                if (i >= from && i < to) Assert.Equal(whole[i], part[i], 1e-6f);   // rows are taken several at a time, and the grouping can move the last bit
+                else Assert.Equal(float.NegativeInfinity, part[i]);
+        }
+    }
+
     /// <summary>Rows read in one go give the state of each, as one step after another does, and leave the cache ready for the next step.</summary>
     [Fact]
     public void PrefillEmbeddings_GivesTheStateOfEveryRow()

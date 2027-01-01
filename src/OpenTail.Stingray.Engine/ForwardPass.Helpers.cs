@@ -157,7 +157,13 @@ public sealed unsafe partial class ForwardPass
     /// <summary>LM head: <c>_logits = output.weight × hidden (+ output.bias when present)</c>.</summary>
     private void ProjectLogits(float* hidden)
     {
-        FusedMatVec(_logits, _outputWeight, hidden, _hp.VocabSize, _embDim);
+        (int first, int count) = _scoredTokens.GetOffsetAndLength(_hp.VocabSize);
+        if (count == _hp.VocabSize) FusedMatVec(_logits, _outputWeight, hidden, count, _embDim);
+        else
+        {
+            new Span<float>(_logits, _hp.VocabSize).Fill(float.NegativeInfinity);
+            SimdKernels.MatVec(_logits + first, _outputWeight.DataPtr + first * DTypeInfo.ByteSize(_embDim, _outputWeight.DType), hidden, count, _embDim, _outputWeight.DType);
+        }
         if (_bOutput != null) SimdKernels.AddInPlace(_logits, _bOutput, _hp.VocabSize);
     }
 

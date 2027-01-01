@@ -23,6 +23,22 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     /// </summary>
     public bool SkipOutputProjection { get; set; }
 
+    /// <summary>
+    /// The tokens that can come next. The others are not scored, and read as negative infinity. A voice writes sound tokens only, while the scores of all the text tokens can be a fifth of
+    /// what a step reads.
+    /// </summary>
+    public Range ScoredTokens
+    {
+        get => _scoredTokens;
+        set
+        {
+            if (!value.Equals(Range.All) && _hp.FinalLogitSoftcap > 0) throw new NotSupportedException("The soft cap of this model's scores would make a token that is not scored look possible.");
+            _ = value.GetOffsetAndLength(_hp.VocabSize);
+            _scoredTokens = value;
+        }
+    }
+    private Range _scoredTokens = Range.All;
+
     // GGUF control/user-defined token IDs, when the model carries the optional tokenizer type
     // table. An all-control prompt is structurally unlike normal text and is a numerically hostile
     // input for activation Q8 prefill; PrefillDispatch keeps that narrow case on the sequential
