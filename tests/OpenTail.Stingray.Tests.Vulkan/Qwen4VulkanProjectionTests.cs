@@ -82,7 +82,7 @@ public sealed class Qwen4VulkanProjectionTests
         {
             var stats = cache.RoutedUploadStats;
             Assert.True(stats.Allocations > 0 && stats.Reloads > 0 && stats.UploadedBytes > 0);
-            Console.WriteLine($"Routed prefill slots: allocations={stats.Allocations} reloads={stats.Reloads} uploadedBytes={stats.UploadedBytes}.");
+            Console.WriteLine($"Routed prefill slots: allocations={stats.Allocations} reloads={stats.Reloads} scratchHits={stats.Hits} residentCacheHits={stats.CacheHits} residentBytes={stats.ResidentBytes} uploadedBytes={stats.UploadedBytes}.");
         }
         Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
