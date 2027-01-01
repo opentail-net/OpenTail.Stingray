@@ -2438,10 +2438,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                 }
                 else emb.AsSpan(0, n * E).CopyTo(pleEmbAll);
                 var kw = layer.PleKey.Value; var vw = layer.PleValue.Value;
-                if (_vulkanPle?.ProjectBatch(kw, pleEmbAll, keyAll, n, Cols(kw), Rows(kw)) != true)
-                    DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw), _readsInFloat);
-                if (_vulkanPle?.ProjectBatch(vw, pleEmbAll, valAll, n, Cols(vw), Rows(vw)) != true)
-                    DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw), _readsInFloat);
+                if (_vulkanPle?.ProjectPairBatch(kw, vw, pleEmbAll, keyAll, valAll, n, Cols(kw), Rows(kw), Rows(vw)) != true)
+                {
+                    if (_vulkanPle?.ProjectBatch(kw, pleEmbAll, keyAll, n, Cols(kw), Rows(kw)) != true)
+                        DenseMulti(kw.DataPtr, kw.DType, pleEmbAll, keyAll, n, Rows(kw), Cols(kw), _readsInFloat);
+                    if (_vulkanPle?.ProjectBatch(vw, pleEmbAll, valAll, n, Cols(vw), Rows(vw)) != true)
+                        DenseMulti(vw.DataPtr, vw.DType, pleEmbAll, valAll, n, Rows(vw), Cols(vw), _readsInFloat);
+                }
                 foreach (var segment in segments)
                 {
                     _seq = segment.State;

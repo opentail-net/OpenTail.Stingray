@@ -28,6 +28,14 @@ public sealed class Qwen4VulkanControlProjectionTests
             var info = new GgufTensorInfo("weight", 2, [cols, rows], DType.BFloat16, 0);
             var w1 = new Qwen4ExpTensorRef("first", info, (byte*)a);
             var w2 = new Qwen4ExpTensorRef("second", info, (byte*)b);
+            var smaller = new Qwen4ExpTensorRef("smaller", info with { Dimensions = [cols, 4] }, (byte*)b);
+            float[] small = new float[tokens * 4], smallReference = new float[tokens * 4], reference = new float[tokens * rows];
+            Assert.True(ple.ProjectPairBatch(w1, smaller, inputs, result, small, tokens, cols, rows, 4));
+            Assert.True(ple.ProjectBatch(w1, inputs, reference, tokens, cols, rows));
+            Assert.True(ple.ProjectBatch(smaller, inputs, smallReference, tokens, cols, 4));
+            for (int i = 0; i < result.Length; i++) Assert.InRange(Math.Abs(result[i] - reference[i]), 0, 0.0002f);
+            for (int i = 0; i < small.Length; i++) Assert.InRange(Math.Abs(small[i] - smallReference[i]), 0, 0.0002f);
+            Assert.False(ple.ProjectPairBatch(w1, smaller, inputs, result, new float[1], tokens, cols, rows, 4));
             foreach (var (weight, data) in new[] { (w1, first), (w2, second), (w1, first) })
             {
                 Assert.True(ple.ProjectBatch(weight, inputs, result, tokens, cols, rows));

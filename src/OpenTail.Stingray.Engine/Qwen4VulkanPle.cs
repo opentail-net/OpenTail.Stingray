@@ -37,6 +37,18 @@ internal sealed class Qwen4VulkanPle(VulkanBackend gpu) : IDisposable
         }
     }
 
+    public bool ProjectPairBatch(Qwen4ExpTensorRef key, Qwen4ExpTensorRef value, float[] input,
+        float[] keys, float[] values, int tokens, int cols, int keyRows, int valueRows)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_projections.TryProjectPairBatch(key, value, input, keys, values, tokens, cols, keyRows, valueRows)) return false;
+            ProjectionCalls += 2;
+            return true;
+        }
+    }
+
     private Tensor Buffer(string name, int size)
     {
         if (_buffers.TryGetValue(name, out var t))

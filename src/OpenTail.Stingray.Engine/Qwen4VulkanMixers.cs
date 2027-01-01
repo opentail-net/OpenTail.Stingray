@@ -65,52 +65,95 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private bool _hasProjectionInput, _hasProjectionOutput;
     internal int ProjectionBatchCalls { get; private set; }
 
+    private bool CanProjectBatch(Qwen4ExpTensorRef weight, int cols, int rows) =>
+        weight.Info.Dimensions.Length == 2 && weight.Info.Dimensions[0] == cols && weight.Info.Dimensions[1] == rows
+        && (weight.DType is DType.Float32 or DType.BFloat16 || cols % 256 == 0)
+        && weight.DType is DType.Float32 or DType.BFloat16 or DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K
+        && weight.Info.ByteSize <= capacityBytes && weight.Info.ByteSize <= int.MaxValue;
+
+    private void EnsureProjectionTile(int tile, int cols, int rows)
+    {
+        int inputSize = checked(tile * cols), outputSize = checked(tile * rows);
+        if (_projectionHostInput.Length < inputSize)
+        {
+            if (_hasProjectionInput) { gpu.Free(_projectionInput); _hasProjectionInput = false; }
+            _projectionInput = gpu.Allocate(TensorShape.D1(inputSize), exact: true);
+            _hasProjectionInput = true;
+            _projectionHostInput = new float[inputSize];
+        }
+        if (_projectionHostOutput.Length < outputSize)
+        {
+            if (_hasProjectionOutput) { gpu.Free(_projectionOutput); _hasProjectionOutput = false; }
+            _projectionOutput = gpu.Allocate(TensorShape.D1(outputSize), exact: true);
+            _hasProjectionOutput = true;
+            _projectionHostOutput = new float[outputSize];
+        }
+    }
+
+    private void ProjectUploadedTile(Qwen4VulkanProjection projection, int tile, int cols, int rows,
+        int count, float[] output, int at)
+    {
+        if (projection.WeightType == DType.Float32)
+            gpu.Sgemm(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows);
+        else if (projection.WeightType == DType.BFloat16)
+            gpu.SgemmBf16Full(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows);
+        else gpu.SgemmQuant(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows, projection.WeightType);
+        gpu.Download(_projectionOutput, _projectionHostOutput);
+        _projectionHostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
+    }
+
     /// <summary>Runs eligible mixer projections in bounded prefill tiles.</summary>
     public bool TryProjectBatch(Qwen4ExpTensorRef weight, float[] input, float[] output, int tokens, int cols, int rows)
     {
-        if (tokens < 2 || weight.Info.Dimensions.Length != 2 || weight.Info.Dimensions[0] != cols
-            || weight.Info.Dimensions[1] != rows || (weight.DType is not (DType.Float32 or DType.BFloat16) && cols % 256 != 0)
-            || weight.DType is not (DType.Float32 or DType.BFloat16 or DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K)
-            || weight.Info.ByteSize > capacityBytes || weight.Info.ByteSize > int.MaxValue)
-            return false;
+        if (tokens < 2 || !CanProjectBatch(weight, cols, rows)) return false;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var projection = GetOrCreate(weight, cols, rows);
             int tile = Math.Min(BatchWorkspace.Tokens, tokens);
-            int inputSize = checked(tile * cols), outputSize = checked(tile * rows);
-            if (_projectionHostInput.Length < inputSize)
-            {
-                if (_hasProjectionInput) { gpu.Free(_projectionInput); _hasProjectionInput = false; }
-                _projectionInput = gpu.Allocate(TensorShape.D1(inputSize), exact: true);
-                _hasProjectionInput = true;
-                _projectionHostInput = new float[inputSize];
-            }
-            if (_projectionHostOutput.Length < outputSize)
-            {
-                if (_hasProjectionOutput) { gpu.Free(_projectionOutput); _hasProjectionOutput = false; }
-                _projectionOutput = gpu.Allocate(TensorShape.D1(outputSize), exact: true);
-                _hasProjectionOutput = true;
-                _projectionHostOutput = new float[outputSize];
-            }
+            EnsureProjectionTile(tile, cols, rows);
             for (int at = 0; at < tokens; at += tile)
             {
                 int count = Math.Min(tile, tokens - at);
                 input.AsSpan(at * cols, count * cols).CopyTo(_projectionHostInput);
                 _projectionHostInput.AsSpan(count * cols, (tile - count) * cols).Clear();
                 gpu.UploadInto(_projectionInput, _projectionHostInput);
-                if (projection.WeightType == DType.Float32)
-                    gpu.Sgemm(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows);
-                else if (projection.WeightType == DType.BFloat16)
-                    gpu.SgemmBf16Full(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows);
-                else gpu.SgemmQuant(_projectionOutput, _projectionInput, projection.DeviceWeight, tile, cols, rows, projection.WeightType);
-                gpu.Download(_projectionOutput, _projectionHostOutput);
-                _projectionHostOutput.AsSpan(0, count * rows).CopyTo(output.AsSpan(at * rows));
+                ProjectUploadedTile(projection, tile, cols, rows, count, output, at);
             }
             ProjectionBatchCalls++;
             return true;
         }
     }
+
+    /// <summary>Projects two matrices from each uploaded input tile.</summary>
+    public bool TryProjectPairBatch(Qwen4ExpTensorRef first, Qwen4ExpTensorRef second, float[] input,
+        float[] firstOutput, float[] secondOutput, int tokens, int cols, int firstRows, int secondRows)
+    {
+        if (tokens < 2 || !CanProjectBatch(first, cols, firstRows) || !CanProjectBatch(second, cols, secondRows)
+            || first.Info.ByteSize > capacityBytes - second.Info.ByteSize
+            || input.Length < checked(tokens * cols) || firstOutput.Length < checked(tokens * firstRows)
+            || secondOutput.Length < checked(tokens * secondRows)) return false;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var a = GetOrCreate(first, cols, firstRows);
+            var b = GetOrCreate(second, cols, secondRows);
+            int tile = Math.Min(BatchWorkspace.Tokens, tokens);
+            EnsureProjectionTile(tile, cols, Math.Max(firstRows, secondRows));
+            for (int at = 0; at < tokens; at += tile)
+            {
+                int count = Math.Min(tile, tokens - at);
+                input.AsSpan(at * cols, count * cols).CopyTo(_projectionHostInput);
+                _projectionHostInput.AsSpan(count * cols, (tile - count) * cols).Clear();
+                gpu.UploadInto(_projectionInput, _projectionHostInput);
+                ProjectUploadedTile(a, tile, cols, firstRows, count, firstOutput, at);
+                ProjectUploadedTile(b, tile, cols, secondRows, count, secondOutput, at);
+            }
+            ProjectionBatchCalls += 2;
+            return true;
+        }
+    }
+
     private static bool SupportsBatch(Qwen4ExpTensorRef weight, int cols) =>
         weight.DType == DType.BFloat16 ||
         (cols % 256 == 0 && weight.DType is DType.Q4_0 or DType.Q8_0 or DType.Q4_K or DType.Q5_K or DType.Q6_K);
