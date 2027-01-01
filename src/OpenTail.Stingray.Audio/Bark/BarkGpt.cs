@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
 using OpenTail.Stingray.Audio.Kyutai;
 using OpenTail.Stingray.Cpu;
@@ -32,7 +33,7 @@ public static class BarkArchitecture
 /// <para>
 /// Precision: when the opt-in Q8 path is on (see <see cref="Q8EnvironmentVariable"/>), the block projections and the head
 /// are stored as Q8_0 blocks at load time. Decode steps run them through <see cref="MultiTokenMatVec"/> (one row, the per-token
-/// kernel), prefill through the same kernel over all rows. The token and position embeddings, the LayerNorms and the fine model
+/// kernel), a prompt through <see cref="DenseMatrix.ApplyRows"/>. The token and position embeddings, the LayerNorms and the fine model
 /// stay float32. Off, every matrix stays float32 and decode uses managed row dot products (see <see cref="DenseMatrix.Apply"/>).
 /// </para>
 /// </summary>
@@ -43,7 +44,7 @@ public sealed class BarkCausalGpt
 
     private readonly float[] _tokenEmbed;     // [vocabIn * 768]
     private readonly float[] _positionEmbed;  // [1024 * 768]
-    private readonly Block[] _blocks;
+    private readonly BarkBlock[] _blocks;
     private readonly float[] _finalNormWeight;
     private readonly DenseMatrix _head;       // [vocabOut * 768]
     private readonly int _vocabIn;
@@ -52,15 +53,6 @@ public sealed class BarkCausalGpt
     /// <summary>True when the block projections and the head are stored as Q8_0 (see the class remarks).</summary>
     public bool Quantized => _head.Precision == DensePrecision.Q8;
 
-    private sealed class Block
-    {
-        public required float[] Norm1, Norm2;   // [768]
-        public required DenseMatrix AttProj;            // [2304 * 768]
-        public required DenseMatrix OutProj;            // [768 * 768]
-        public required DenseMatrix MlpIn;              // [3072 * 768]
-        public required DenseMatrix MlpOut;             // [768 * 3072]
-    }
-
     /// <summary>One sequence: how far it is, and each layer's keys and values.</summary>
     public sealed class State
     {
@@ -68,7 +60,7 @@ public sealed class BarkCausalGpt
         public required HeadKvCache[] Layers;
     }
 
-    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, Block[] blocks, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
+    private BarkCausalGpt(float[] tokenEmbed, float[] positionEmbed, BarkBlock[] blocks, float[] finalNorm, DenseMatrix head, int vocabIn, int vocabOut)
     {
         _tokenEmbed = tokenEmbed;
         _positionEmbed = positionEmbed;
@@ -104,11 +96,11 @@ public sealed class BarkCausalGpt
         DensePrecision precision = q8 ? DensePrecision.Q8 : DensePrecision.Float32;
         DenseMatrix Weight(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, precision);
 
-        var blocks = new Block[BarkArchitecture.Layers];
+        var blocks = new BarkBlock[BarkArchitecture.Layers];
         for (int l = 0; l < blocks.Length; l++)
         {
             string p = $"{prefix}layers.{l}.";
-            blocks[l] = new Block
+            blocks[l] = new BarkBlock
             {
                 Norm1 = Need(p + "layernorm_1.weight", D),
                 Norm2 = Need(p + "layernorm_2.weight", D),
@@ -138,9 +130,9 @@ public sealed class BarkCausalGpt
     }
 
     /// <summary>
-    /// One position: feeds <paramref name="token"/> at the next position and returns the logits over the output vocabulary.
+    /// One position: feeds <paramref name="token"/> at the next position and returns the logits over the output vocabulary, or over <paramref name="outputs"/> of it.
     /// </summary>
-    public float[] Step(int token, State st) => StepVector(TokenEmbedding(token), st);
+    public float[] Step(int token, State st, Range? outputs = null) => StepVector(TokenEmbedding(token), st, outputs);
 
     /// <summary>The input-embedding row for one token id, before the position embedding is added.</summary>
     public float[] TokenEmbedding(int token)
@@ -153,37 +145,38 @@ public sealed class BarkCausalGpt
     /// One position from an input embedding. The semantic stage's prompt is a sum of two embeddings per position (text and
     /// history), so it enters here rather than as a token id. The position embedding is added inside, as in the reference.
     /// </summary>
-    public float[] StepVector(ReadOnlySpan<float> tokenEmbedding, State st)
+    public float[] StepVector(ReadOnlySpan<float> tokenEmbedding, State st, Range? outputs = null)
     {
         ArgumentNullException.ThrowIfNull(st);
         if (tokenEmbedding.Length != BarkArchitecture.Hidden) throw new ArgumentException("Embedding must be 768 wide.", nameof(tokenEmbedding));
         if (st.Position >= BarkArchitecture.BlockSize) throw new InvalidOperationException("Bark sequence is past the block size (1024).");
 
+        using var writing = SimdKernels.ForWriting();
         const int D = BarkArchitecture.Hidden;
         int pos = st.Position;
         var x = new float[D];
-        for (int i = 0; i < D; i++) x[i] = tokenEmbedding[i] + _positionEmbed[pos * D + i];
+        TensorPrimitives.Add(tokenEmbedding, _positionEmbed.AsSpan(pos * D, D), x);
 
         for (int l = 0; l < _blocks.Length; l++)
         {
-            Block b = _blocks[l];
+            BarkBlock b = _blocks[l];
             var h = LayerNorm(x, b.Norm1);
             var qkv = b.AttProj.Apply(h);
             st.Layers[l].Append(qkv.AsSpan(D, D), qkv.AsSpan(2 * D, D));
             var merged = st.Layers[l].Attend(qkv);
             var attnOut = b.OutProj.Apply(merged);
-            for (int i = 0; i < D; i++) x[i] += attnOut[i];
+            TensorPrimitives.Add(x, attnOut, x);
 
             var h2 = LayerNorm(x, b.Norm2);
             var mlp = b.MlpIn.Apply(h2);
             ErfGelu.InPlace(mlp);
             var mlpOut = b.MlpOut.Apply(mlp);
-            for (int i = 0; i < D; i++) x[i] += mlpOut[i];
+            TensorPrimitives.Add(x, mlpOut, x);
         }
 
         st.Position = pos + 1;
         var final = LayerNorm(x, _finalNormWeight);
-        return _head.Apply(final);
+        return _head.Apply(final, outputs ?? Range.All);
     }
 
     /// <summary>Token embeddings for a list of ids, row-major [count, 768]; a stage's prompt is built from these.</summary>
@@ -206,11 +199,11 @@ public sealed class BarkCausalGpt
     /// Returns the logits of the last row, equal to <see cref="StepVector"/> over the same rows to FP32 rounding.
     /// </summary>
     /// <param name="embeddings">Row-major [length, 768] input embeddings; the position embedding is added inside.</param>
-    public float[] Prefill(ReadOnlySpan<float> embeddings, State st)
+    /// <param name="outputs">The part of the output vocabulary to return the logits of; left out, all of it.</param>
+    public float[] Prefill(ReadOnlySpan<float> embeddings, State st, Range? outputs = null)
     {
         ArgumentNullException.ThrowIfNull(st);
         const int D = BarkArchitecture.Hidden;
-        const int Mlp = BarkArchitecture.MlpHidden;
         if (embeddings.Length == 0 || embeddings.Length % D != 0)
             throw new ArgumentException("Embeddings must be a non-empty [length, 768] block.", nameof(embeddings));
         if (st.Position != 0) throw new InvalidOperationException("Prefill needs an empty state.");
@@ -218,69 +211,18 @@ public sealed class BarkCausalGpt
         if (len > BarkArchitecture.BlockSize) throw new InvalidOperationException("Bark sequence is past the block size (1024).");
 
         var x = new float[len * D];
-        for (int i = 0; i < x.Length; i++) x[i] = embeddings[i] + _positionEmbed[i];
-        var h = new float[len * D];
-        var qkv = new float[len * 3 * D];
-        var merged = new float[len * D];
-        var attn = new float[len * D];
-        var mlp = new float[len * Mlp];
-        var mlpOut = new float[len * D];
-
-        for (int l = 0; l < _blocks.Length; l++)
-        {
-            Block b = _blocks[l];
-            LayerNormRows(x, len, b.Norm1, h);
-            b.AttProj.ApplyRows(h, qkv, len);
-            for (int i = 0; i < len; i++)
-                st.Layers[l].Append(qkv.AsSpan(i * 3 * D + D, D), qkv.AsSpan(i * 3 * D + 2 * D, D));
-            BarkAttention.Multihead(qkv, len, merged, causal: true);
-            b.OutProj.ApplyRows(merged, attn, len);
-            for (int i = 0; i < x.Length; i++) x[i] += attn[i];
-
-            LayerNormRows(x, len, b.Norm2, h);
-            b.MlpIn.ApplyRows(h, mlp, len);
-            GeluRows(mlp);
-            b.MlpOut.ApplyRows(mlp, mlpOut, len);
-            for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
-        }
+        TensorPrimitives.Add(embeddings, _positionEmbed.AsSpan(0, x.Length), x);
+        x = BarkBlocks.Run(_blocks, x, len, from: len - 1, st.Layers);
 
         st.Position = len;
-        float[] last = LayerNorm(x.AsSpan((len - 1) * D, D), _finalNormWeight);
-        return _head.Apply(last);
+        return _head.Apply(LayerNorm(x, _finalNormWeight), outputs ?? Range.All);
     }
 
-    /// <summary>LayerNorm over each row of a [rows, 768] block, with an optional bias (the fine model's).</summary>
-    internal static void LayerNormRows(float[] x, int rows, float[] weight, float[] output, float[]? bias = null)
-    {
-        const int D = BarkArchitecture.Hidden;
-        Parallel.For(0, rows, i => LayerNorm(x.AsSpan(i * D, D), weight, bias).CopyTo(output.AsSpan(i * D, D)));
-    }
-
-    /// <summary>LayerNorm over one vector, weight only (Bark's causal stages have no LayerNorm bias), eps 1e-5.</summary>
-    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight) => LayerNorm(x, weight, default);
-
-    /// <summary>
-    /// LayerNorm over one vector with an optional bias (the fine model has one; an empty bias adds nothing), eps 1e-5.
-    /// Mean and variance in double, as both Bark models need for the reference's numbers.
-    /// </summary>
-    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight, ReadOnlySpan<float> bias)
+    /// <summary>LayerNorm over one vector, weight only (Bark's causal stages have no LayerNorm bias).</summary>
+    internal static float[] LayerNorm(ReadOnlySpan<float> x, ReadOnlySpan<float> weight)
     {
         var y = new float[x.Length];
-        double mean = 0;
-        for (int i = 0; i < x.Length; i++) mean += x[i];
-        mean /= x.Length;
-        double variance = 0;
-        for (int i = 0; i < x.Length; i++) { double d = x[i] - mean; variance += d * d; }
-        variance /= x.Length;
-        float inv = (float)(1.0 / Math.Sqrt(variance + BarkArchitecture.LayerNormEps));
-        if (bias.IsEmpty)
-            for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i];
-        else
-            for (int i = 0; i < x.Length; i++) y[i] = (float)(x[i] - mean) * inv * weight[i] + bias[i];
+        BarkBlocks.LayerNorm(x, weight, default, y);
         return y;
     }
-
-    /// <summary>Exact GELU over a [rows, 3072] block.</summary>
-    internal static void GeluRows(float[] x) =>
-        Parallel.For(0, x.Length / BarkArchitecture.MlpHidden, r => ErfGelu.InPlace(x.AsSpan(r * BarkArchitecture.MlpHidden, BarkArchitecture.MlpHidden)));
 }

@@ -29,16 +29,50 @@ public sealed class TorchCheckpointReaderTests
         Assert.True(compared > 100);
     }
 
-    /// <summary>A checkpoint of one tensor "w" = (1, -2), which <paramref name="wrapper"/> wraps: {'w': wrapper(tensor, True, OrderedDict())}.</summary>
-    private static string Checkpoint(string wrapper)
+    /// <summary>A checkpoint of one tensor "w", (1, -2) unless told otherwise, which <paramref name="wrapper"/> wraps: {'w': wrapper(tensor, True, OrderedDict())}.</summary>
+    private static string Checkpoint(string wrapper, string shape = "K\x02\x85", string stride = "K\x01\x85", params float[] values)
     {
         const string ordered = "ccollections\nOrderedDict\n)R";
-        const string tensor = "ctorch._utils\n_rebuild_tensor_v2\n((X\x07\0\0\0storagectorch\nFloatStorage\nX\x01\0\0\00X\x03\0\0\0cpuK\x02tQK\0K\x02\x85K\x01\x85\x89" + ordered + "tR";
+        if (values.Length == 0) values = [1f, -2f];
+        string tensor = "ctorch._utils\n_rebuild_tensor_v2\n((X\x07\0\0\0storagectorch\nFloatStorage\nX\x01\0\0\00X\x03\0\0\0cpuK" + (char)values.Length + "tQK\0" + shape + stride + "\x89" + ordered + "tR";
         string path = Path.Combine(Path.GetTempPath(), $"torch-{Guid.NewGuid():N}.pt");
         using var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
         using (var pickle = zip.CreateEntry("m/data.pkl").Open()) pickle.Write(System.Text.Encoding.Latin1.GetBytes($"\x80\x02}}X\x01\0\0\0w{wrapper}({tensor}\x88{ordered}tRs."));
-        using (var data = zip.CreateEntry("m/data/0").Open()) data.Write([0, 0, 0x80, 0x3f, 0, 0, 0, 0xc0]);
+        using (var data = zip.CreateEntry("m/data/0").Open()) data.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan()));
         return path;
+    }
+
+    /// <summary>A transposed view keeps its storage as it was: shape (3, 2) with strides (1, 3) over 1 to 6 reads 1 4, 2 5, 3 6. Chatterbox's <c>conds.pt</c> has one.</summary>
+    [Fact]
+    public void ATransposedTensor_IsReadInTheOrderOfItsShape()
+    {
+        string path = Checkpoint("ctorch._utils\n_rebuild_parameter\n", "K\x03K\x02\x86", "K\x01K\x03\x86", 1, 2, 3, 4, 5, 6);
+        try
+        {
+            TorchTensor w = Assert.Single(TorchCheckpointReader.Read(path)).Value;
+            Assert.Equal([3, 2], w.Shape);
+            Assert.Equal([1f, 4f, 2f, 5f, 3f, 6f], w.Data);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ATensorReadByName_IsTheSameAsInAFullRead()
+    {
+        string path = Checkpoint("ctorch._utils\n_rebuild_parameter\n", "K\x03K\x02\x86", "K\x01K\x03\x86", 1, 2, 3, 4, 5, 6);
+        try
+        {
+            using (var checkpoint = TorchCheckpointReader.Open(path))
+            {
+                Assert.Equal(["w"], checkpoint.Names);
+                Assert.True(checkpoint.Contains("w"));
+                Assert.False(checkpoint.Contains("v"));
+                Assert.Equal([1f, 4f, 2f, 5f, 3f, 6f], checkpoint.Tensor("w").Data);
+                Assert.Equal(checkpoint.Tensor("w").Data, checkpoint.Tensor("w").Data); // the file can be read again
+                Assert.Throws<KeyNotFoundException>(() => checkpoint.Tensor("v"));
+            }
+        }
+        finally { File.Delete(path); } // closed: the file can go
     }
 
     [Fact]

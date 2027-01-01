@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace OpenTail.Stingray.Core;
@@ -15,60 +16,172 @@ public sealed record TorchTensor(int[] Shape, float[] Data);
 /// This is not a general unpickler and never executes anything: it interprets only the opcodes
 /// <c>torch.save</c> emits for nested dicts of tensors, and the only callables it accepts are
 /// <c>collections.OrderedDict</c>, <c>torch._utils._rebuild_parameter</c> (the tensor in it) and <c>torch._utils._rebuild_tensor_v2</c> (storages: Float/Half/BFloat16, plus Long/Int such as BatchNorm's <c>num_batches_tracked</c>, converted to float).
-/// Anything else (another global, a non-contiguous view, the legacy tar format) is refused with the name of what
+/// Anything else (another global, the legacy tar format) is refused with the name of what
 /// was found. Nested dicts are flattened with dotted keys.
 /// </summary>
-public static class TorchCheckpointReader
+public sealed class TorchCheckpointReader : IDisposable
 {
+    private readonly string _path, _root;
+    private readonly ZipArchive _zip;
+    private readonly Dictionary<string, View> _views = new(StringComparer.Ordinal);
+    private (string Key, byte[] Bytes)? _last; // the storage read last, for the tensors that share one
+
+    private TorchCheckpointReader(string path)
+    {
+        _path = path;
+        _zip = ZipFile.OpenRead(path);
+        try
+        {
+            var pkl = _zip.Entries.FirstOrDefault(e => e.FullName == "data.pkl" || e.FullName.EndsWith("/data.pkl", StringComparison.Ordinal))
+                ?? throw new NotSupportedException($"{path}: no data.pkl (not a PyTorch zip checkpoint; the legacy tar format isn't supported).");
+            _root = pkl.FullName[..^"data.pkl".Length];
+            var byteOrder = _zip.GetEntry(_root + "byteorder");
+            if (byteOrder is not null)
+            {
+                using var r = new StreamReader(byteOrder.Open());
+                string order = r.ReadToEnd().Trim();
+                if (order != "little") throw new NotSupportedException($"{path}: byteorder '{order}' not supported.");
+            }
+
+            byte[] pickle;
+            using (var s = pkl.Open())
+            using (var ms = new MemoryStream())
+            {
+                s.CopyTo(ms);
+                pickle = ms.ToArray();
+            }
+            Flatten(new Unpickler(pickle).Load(), "");
+        }
+        catch
+        {
+            _zip.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a checkpoint to read its tensors one at a time (<see cref="Tensor"/>), for a large file of which the numbers should not all be in memory at once.</summary>
+    public static TorchCheckpointReader Open(string path) => new(path);
+
+    /// <summary>Every tensor of a checkpoint.</summary>
     public static Dictionary<string, TorchTensor> Read(string path)
     {
-        using var zip = ZipFile.OpenRead(path);
-        var pkl = zip.Entries.FirstOrDefault(e => e.FullName == "data.pkl" || e.FullName.EndsWith("/data.pkl", StringComparison.Ordinal))
-            ?? throw new NotSupportedException($"{path}: no data.pkl (not a PyTorch zip checkpoint; the legacy tar format isn't supported).");
-        string root = pkl.FullName[..^"data.pkl".Length];
-        var byteOrder = zip.GetEntry(root + "byteorder");
-        if (byteOrder is not null)
-        {
-            using var r = new StreamReader(byteOrder.Open());
-            string order = r.ReadToEnd().Trim();
-            if (order != "little") throw new NotSupportedException($"{path}: byteorder '{order}' not supported.");
-        }
+        using var checkpoint = Open(path);
+        return checkpoint._views.Keys.ToDictionary(name => name, name => checkpoint.Tensor(name), StringComparer.Ordinal);
+    }
 
-        byte[] pickle;
-        using (var s = pkl.Open())
-        using (var ms = new MemoryStream())
-        {
-            s.CopyTo(ms);
-            pickle = ms.ToArray();
-        }
+    /// <summary>The names of the tensors, with the dicts they are in joined by dots.</summary>
+    public IReadOnlyCollection<string> Names => _views.Keys;
 
-        byte[] LoadStorage(string key)
-        {
-            var e = zip.GetEntry(root + "data/" + key) ?? throw new InvalidDataException($"{path}: missing storage data/{key}.");
-            using var s = e.Open();
-            var buf = new byte[e.Length];
-            s.ReadExactly(buf);
-            return buf;
-        }
+    public bool Contains(string name) => _views.ContainsKey(name);
 
-        object top = new Unpickler(pickle, LoadStorage).Load();
-        var result = new Dictionary<string, TorchTensor>(StringComparer.Ordinal);
-        Flatten(top, "", result, path);
+    public void Dispose() => _zip.Dispose();
+
+    /// <summary>Reads one tensor from the file.</summary>
+    public TorchTensor Tensor(string name)
+    {
+        var (storage, offset, shape, stride) = _views.TryGetValue(name, out View? view) ? view : throw new KeyNotFoundException($"{_path}: no tensor '{name}'.");
+        long values = 1, count = 1; // how many values the tensor has, and how many of the storage they are spread over
+        bool inOrder = true;
+        for (int d = shape.Length - 1; d >= 0; d--)
+        {
+            if (stride[d] < 0) throw new NotSupportedException($"_rebuild_tensor_v2: negative stride {stride[d]}.");
+            inOrder &= shape[d] == 1 || stride[d] == values;
+            values *= shape[d];
+            count += (shape[d] - 1) * stride[d];
+        }
+        if (values == 0) return new TorchTensor(shape, []);
+
+        int elemBytes = storage.Type switch
+        {
+            "LongStorage" => 8,
+            "FloatStorage" or "IntStorage" => 4,
+            "HalfStorage" or "BFloat16Storage" => 2,
+            "BoolStorage" => 1,
+            _ => throw new NotSupportedException($"storage type {storage.Type} not supported (Float/Half/BFloat16/Long/Int/Bool only)."),
+        };
+        var entry = _zip.GetEntry(_root + "data/" + storage.Key) ?? throw new InvalidDataException($"{_path}: missing storage data/{storage.Key}.");
+        if (entry.Length < storage.Numel * elemBytes || (offset + count) > storage.Numel)
+            throw new InvalidDataException($"storage {storage.Key}: {entry.Length} bytes, tensor needs [{offset}, {offset + count}) of {storage.Numel}.");
+
+        var result = new float[count];
+        if (storage.Type == "FloatStorage" && offset == 0 && BitConverter.IsLittleEndian)
+        {
+            // The common case goes straight into the result, without the file's bytes beside it.
+            using var s = entry.Open();
+            s.ReadExactly(MemoryMarshal.AsBytes(result.AsSpan()));
+        }
+        else
+        {
+            if (_last?.Key != storage.Key)
+            {
+                var bytes = new byte[entry.Length];
+                using var s = entry.Open();
+                s.ReadExactly(bytes);
+                _last = (storage.Key, bytes);
+            }
+            Convert(_last!.Value.Bytes.AsSpan(checked((int)(offset * elemBytes)), checked((int)(count * elemBytes))), storage.Type, result);
+        }
+        return new TorchTensor(shape, inOrder ? result : InOrder(result, shape, stride, checked((int)values)));
+    }
+
+    private static void Convert(ReadOnlySpan<byte> src, string type, float[] result)
+    {
+        switch (type)
+        {
+            case "FloatStorage":
+                for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadSingleLittleEndian(src[(i * 4)..]);
+                break;
+            case "BoolStorage":
+                for (int i = 0; i < result.Length; i++) result[i] = src[i] != 0 ? 1f : 0f;
+                break;
+            case "HalfStorage":
+                for (int i = 0; i < result.Length; i++) result[i] = (float)BinaryPrimitives.ReadHalfLittleEndian(src[(i * 2)..]);
+                break;
+            case "LongStorage":
+                for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadInt64LittleEndian(src[(i * 8)..]);
+                break;
+            case "IntStorage":
+                for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadInt32LittleEndian(src[(i * 4)..]);
+                break;
+            default:
+                for (int i = 0; i < result.Length; i++)
+                    result[i] = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadUInt16LittleEndian(src[(i * 2)..]) << 16);
+                break;
+        }
+    }
+
+    /// <summary>The values of a view that was saved turned or spread out (a transposed tensor, for example), in the order of its shape.</summary>
+    private static float[] InOrder(float[] storage, int[] shape, long[] stride, int values)
+    {
+        var result = new float[values];
+        var at = new int[shape.Length];
+        long from = 0;
+        for (int i = 0; i < result.Length; i++)
+        {
+            result[i] = storage[from];
+            for (int d = shape.Length - 1; d >= 0; d--)
+            {
+                from += stride[d];
+                if (++at[d] < shape[d]) break;
+                from -= stride[d] * shape[d];
+                at[d] = 0;
+            }
+        }
         return result;
     }
 
-    private static void Flatten(object o, string prefix, Dictionary<string, TorchTensor> into, string path)
+    private void Flatten(object o, string prefix)
     {
         switch (o)
         {
-            case TorchTensor t:
-                into[prefix] = t;
+            case View view:
+                _views[prefix] = view;
                 break;
             case List<KeyValuePair<object, object>> dict:
                 foreach (var (k, v) in dict)
                 {
-                    if (k is not string name) throw new NotSupportedException($"{path}: non-string dict key {k}.");
-                    Flatten(v, prefix.Length == 0 ? name : prefix + "." + name, into, path);
+                    if (k is not string name) throw new NotSupportedException($"{_path}: non-string dict key {k}.");
+                    Flatten(v, prefix.Length == 0 ? name : prefix + "." + name);
                 }
                 break;
             default:
@@ -81,14 +194,16 @@ public static class TorchCheckpointReader
 
     private sealed record StorageRef(string Type, string Key, long Numel);
 
+    /// <summary>A tensor as the file describes it: where its values are in a storage.</summary>
+    private sealed record View(StorageRef Storage, long Offset, int[] Shape, long[] Stride);
+
     private sealed class Mark;
 
-    private sealed class Unpickler(byte[] data, Func<string, byte[]> loadStorage)
+    private sealed class Unpickler(byte[] data)
     {
         private static readonly Mark s_mark = new();
         private readonly Stack<object?> _stack = new();
         private readonly Dictionary<int, object?> _memo = new();
-        private readonly Dictionary<string, byte[]> _storages = new(StringComparer.Ordinal);
         private int _pos;
 
         private byte U8() => data[_pos++];
@@ -259,64 +374,19 @@ public static class TorchCheckpointReader
                 case ("torch._utils", "_rebuild_tensor_v2"):
                     return RebuildTensor(args);
                 case ("torch._utils", "_rebuild_parameter"): // (data, requires_grad, backward_hooks): the tensor, marked as one to train
-                    return args is [TorchTensor data, ..] ? data : throw new NotSupportedException("_rebuild_parameter: its first argument is not a tensor.");
+                    return args is [View data, ..] ? data : throw new NotSupportedException("_rebuild_parameter: its first argument is not a tensor.");
                 default:
                     throw new NotSupportedException($"pickle: refusing to call {g.Module}.{g.Name} (only OrderedDict, _rebuild_tensor_v2 and _rebuild_parameter are allowed).");
             }
         }
 
-        private TorchTensor RebuildTensor(object?[] args)
+        private static View RebuildTensor(object?[] args)
         {
             // _rebuild_tensor_v2(storage, storage_offset, size, stride, requires_grad, backward_hooks[, metadata])
             var storage = args[0] as StorageRef ?? throw new NotSupportedException("_rebuild_tensor_v2: first arg is not a storage.");
-            long offset = (long)args[1]!;
-            int[] shape = ((object?[])args[2]!).Select(x => checked((int)(long)x!)).ToArray();
-            long[] stride = ((object?[])args[3]!).Select(x => (long)x!).ToArray();
-            long count = 1;
-            for (int d = shape.Length - 1; d >= 0; d--)
-            {
-                if (shape[d] != 1 && stride[d] != count)
-                    throw new NotSupportedException($"_rebuild_tensor_v2: non-contiguous tensor (shape [{string.Join(",", shape)}], stride [{string.Join(",", stride)}]).");
-                count *= shape[d];
-            }
-
-            int elemBytes = storage.Type switch
-            {
-                "LongStorage" => 8,
-                "FloatStorage" or "IntStorage" => 4,
-                "HalfStorage" or "BFloat16Storage" => 2,
-                "BoolStorage" => 1,
-                _ => throw new NotSupportedException($"storage type {storage.Type} not supported (Float/Half/BFloat16/Long/Int/Bool only)."),
-            };
-            if (!_storages.TryGetValue(storage.Key, out var raw)) _storages[storage.Key] = raw = loadStorage(storage.Key);
-            if (raw.Length < storage.Numel * elemBytes || (offset + count) > storage.Numel)
-                throw new InvalidDataException($"storage {storage.Key}: {raw.Length} bytes, tensor needs [{offset}, {offset + count}) of {storage.Numel}.");
-
-            var result = new float[count];
-            var src = raw.AsSpan(checked((int)(offset * elemBytes)), checked((int)(count * elemBytes)));
-            switch (storage.Type)
-            {
-                case "FloatStorage":
-                    for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadSingleLittleEndian(src[(i * 4)..]);
-                    break;
-                case "BoolStorage":
-                    for (int i = 0; i < result.Length; i++) result[i] = src[i] != 0 ? 1f : 0f;
-                    break;
-                case "HalfStorage":
-                    for (int i = 0; i < result.Length; i++) result[i] = (float)BinaryPrimitives.ReadHalfLittleEndian(src[(i * 2)..]);
-                    break;
-                case "LongStorage":
-                    for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadInt64LittleEndian(src[(i * 8)..]);
-                    break;
-                case "IntStorage":
-                    for (int i = 0; i < result.Length; i++) result[i] = BinaryPrimitives.ReadInt32LittleEndian(src[(i * 4)..]);
-                    break;
-                default:
-                    for (int i = 0; i < result.Length; i++)
-                        result[i] = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadUInt16LittleEndian(src[(i * 2)..]) << 16);
-                    break;
-            }
-            return new TorchTensor(shape, result);
+            return new View(storage, (long)args[1]!,
+                ((object?[])args[2]!).Select(x => checked((int)(long)x!)).ToArray(),
+                ((object?[])args[3]!).Select(x => (long)x!).ToArray());
         }
     }
 }

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Core;
 
@@ -82,15 +83,15 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     public static BarkPipeline Load(string dir)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dir);
-        var tensors = TorchCheckpointReader.Read(Path.Combine(dir, "pytorch_model.bin"));
-        float[] Read(string name) => tensors[name].Data;
-        bool Has(string name) => tensors.ContainsKey(name);
+        using var checkpoint = TorchCheckpointReader.Open(Path.Combine(dir, "pytorch_model.bin"));
+        float[] Read(string name) => checkpoint.Tensor(name).Data;
+        bool Has(string name) => checkpoint.Contains(name);
         return new BarkPipeline(
             BertWordPieceTokenizer.LoadVocabFile(Path.Combine(dir, "vocab.txt"), doLowerCase: false, tokenizeChineseChars: true),
             BarkCausalGpt.Load(Read, Has, "semantic.", BarkArchitecture.SemanticInputVocab, BarkArchitecture.SemanticOutputVocab),
             BarkCausalGpt.Load(Read, Has, "coarse_acoustics.", BarkArchitecture.CoarseInputVocab, BarkArchitecture.CoarseOutputVocab),
             BarkFineModel.Load(Read, Has),
-            BarkCodec.Load(tensors),
+            BarkCodec.Load(checkpoint.Names.Where(name => name.StartsWith("codec_model.", StringComparison.Ordinal)).ToDictionary(name => name, checkpoint.Tensor)),
             File.Exists(Path.Combine(dir, VocosFile)) ? F5TTS.VocosWeights.ForEncodecCodes(Path.Combine(dir, VocosFile)) : null,
             Environment.GetEnvironmentVariable(BarkVoicePreset.PresetsFolderVariable) is { Length: > 0 } folder ? folder : Path.Combine(dir, "speaker_embeddings"));
     }
@@ -215,15 +216,16 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         var prompt = new float[(MaxTextTokens + 1) * D];
         for (int i = 0; i < MaxTextTokens * D; i++) prompt[i] = textEmb[i] + history[i];
         _semantic.TokenEmbeddings([SemanticInferToken]).CopyTo(prompt, MaxTextTokens * D);
-        float[] logits = _semantic.Prefill(prompt, st);
+        // The semantic vocabulary is 0..9999 plus the EOS/pad id 10000; the ids above it are suppressed.
+        Range vocabulary = ..(SemanticVocab + 1);
+        float[] logits = _semantic.Prefill(prompt, st, vocabulary);
         var output = new List<int>();
         for (int i = 0; i < SemanticMaxNewTokens && st.Position < BarkArchitecture.BlockSize; i++)
         {
-            // The semantic vocabulary is 0..9999 plus the EOS/pad id 10000; the ids above it are suppressed.
-            int token = SampleFrom(logits, 0, SemanticVocab + 1, SemanticTemperature, SemanticTopK, rng);
+            int token = SampleFrom(logits, SemanticTemperature, SemanticTopK, rng);
             output.Add(token);
             if (token == SemanticEosToken) break;
-            logits = _semantic.Step(token, st);
+            logits = _semantic.Step(token, st, vocabulary);
         }
         return output.ToArray();
     }
@@ -243,26 +245,36 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         int[] semanticAll = [.. histSemantic, .. semanticMasked];
         var coarse = new List<int>(histCoarse.Length + outLen);
         coarse.AddRange(histCoarse);
+        // Alternating codebooks: even steps draw codebook 0 (ids 10000..11023), odd steps codebook 1 (11024..12095).
+        Range[] books = [SemanticVocab..(SemanticVocab + BarkCodec.CodebookSize), (SemanticVocab + BarkCodec.CodebookSize)..BarkArchitecture.CoarseOutputVocab];
+        var st = _coarse.NewState();
+        var read = new List<int>(); // what st has read
         int total = 0;
         while (total < outLen)
         {
             int semanticIdx = histSemantic.Length + (int)Math.Round(total / SemanticToCoarseRatio, MidpointRounding.ToEven);
             int[] prompt = CoarseWindowPrompt(semanticAll, semanticIdx, coarse);
 
-            var st = _coarse.NewState();
-            float[] logits = _coarse.Prefill(_coarse.TokenEmbeddings(prompt), st);
+            // Until the window begins to slide, its prompt is what was read before and the last token drawn: no need to read it all again.
+            float[] logits;
+            if (read.Count == prompt.Length - 1 && prompt.AsSpan(0, read.Count).SequenceEqual(CollectionsMarshal.AsSpan(read))) logits = _coarse.Step(prompt[^1], st, books[0]);
+            else
+            {
+                st = _coarse.NewState();
+                logits = _coarse.Prefill(_coarse.TokenEmbeddings(prompt), st, books[0]);
+                read.Clear();
+            }
+            read.AddRange(prompt.AsSpan(read.Count));
 
             int n = Math.Min(CoarseWindow, outLen - total);
             for (int j = 0; j < n; j++)
             {
-                // Alternating codebooks: even steps draw codebook 0 (ids 10000..11023), odd steps codebook 1 (11024..12095).
-                bool first = j % 2 == 0;
-                int lo = first ? SemanticVocab : SemanticVocab + BarkCodec.CodebookSize;
-                int hi = first ? SemanticVocab + BarkCodec.CodebookSize : BarkArchitecture.CoarseOutputVocab;
-                int token = SampleFrom(logits, lo, hi, CoarseTemperature, CoarseTopK, rng);
+                int token = books[j % 2].Start.Value + SampleFrom(logits, CoarseTemperature, CoarseTopK, rng);
                 coarse.Add(token);
                 total++;
-                if (j + 1 < n) logits = _coarse.Step(token, st);
+                if (j + 1 == n) break;
+                logits = _coarse.Step(token, st, books[(j + 1) % 2]);
+                read.Add(token);
             }
         }
         return coarse.GetRange(histCoarse.Length, coarse.Count - histCoarse.Length).ToArray();
@@ -294,9 +306,9 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             // feed the non-causal attention of the later codebooks. The same is done here.
             for (int k = CoarseCodebooks; k < BarkCodec.Codebooks; k++)
             {
-                float[][] logits = _fine.Logits(buffer, k);
+                float[][] logits = _fine.Logits(buffer, k, from: rel);
                 for (int b = rel; b < window; b++)
-                    buffer[b][k] = SampleFrom(logits[b], 0, BarkCodec.CodebookSize, FineTemperature, topK: 0, rng: rng);
+                    buffer[b][k] = SampleFrom(logits[b - rel].AsSpan(0, BarkCodec.CodebookSize), FineTemperature, topK: 0, rng: rng);
             }
         }
 
@@ -401,16 +413,26 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
     /// <summary>x[-n:] as Python slices it: n = 0 gives the whole array, the reference's quirk, kept so the edge matches HF.</summary>
     private static int[] PythonTail(int[] x, int n) => n == 0 ? x : x[Math.Max(0, x.Length - n)..];
 
-    /// <summary>Samples an index in [lo, hi) with temperature and optional top-k, as torch's multinomial over the kept logits.</summary>
-    private static int SampleFrom(float[] logits, int lo, int hi, float temperature, int topK, Random rng)
+    /// <summary>Samples an index with temperature and optional top-k (the likeliest first), as torch's multinomial over the kept logits.</summary>
+    internal static int SampleFrom(ReadOnlySpan<float> logits, float temperature, int topK, Random rng)
     {
-        var candidates = new int[hi - lo];
-        for (int i = 0; i < candidates.Length; i++) candidates[i] = lo + i;
-        if (topK > 0 && topK < candidates.Length)
+        int[] candidates;
+        if (topK > 0 && topK < logits.Length)
         {
-            Array.Sort(candidates, (a, b) => logits[b].CompareTo(logits[a]));
-            Array.Resize(ref candidates, topK);
+            // The queue holds the best so far, the least of them on top: one comparison for most of the ten thousand.
+            var best = new PriorityQueue<int, float>(topK);
+            for (int i = 0; i < topK; i++) best.Enqueue(i, logits[i]);
+            best.TryPeek(out _, out float least);
+            for (int i = topK; i < logits.Length; i++)
+                if (logits[i] > least)
+                {
+                    best.EnqueueDequeue(i, logits[i]);
+                    best.TryPeek(out _, out least);
+                }
+            candidates = new int[topK];
+            for (int i = topK - 1; i >= 0; i--) candidates[i] = best.Dequeue();
         }
+        else candidates = [.. Enumerable.Range(0, logits.Length)];
 
         double max = double.NegativeInfinity;
         foreach (int c in candidates) max = Math.Max(max, logits[c] / temperature);

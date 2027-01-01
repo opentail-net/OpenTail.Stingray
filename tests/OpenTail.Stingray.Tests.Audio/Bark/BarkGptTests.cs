@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using OpenTail.Stingray.Audio.Bark;
 using OpenTail.Stingray.Core;
 using Xunit;
@@ -104,10 +105,9 @@ public sealed class BarkGptTests
     }
 
     /// <summary>
-    /// The Q8_0 path: prefill and the step loop do not agree to float rounding, because the attention of prefill (a GEMM) and of
-    /// a step (managed dot products) round differently, and Q8_0 activation quantization turns a 1e-6 difference into whole
-    /// quantization steps in some elements. What must agree exactly is the matvec: layer 0's keys and values depend on the
-    /// normalised embeddings and the Q8_0 projections only, so those caches are bit-identical. The logits then agree to Q8_0 error.
+    /// The Q8_0 path: prefill and the step loop agree to Q8_0 error only. A step rounds its inputs to int8; a prompt of this length (40) meets the same weights with its inputs as floats, which is
+    /// faster for many rows and more exact (<see cref="DenseMatrix.ApplyRows"/>, since 2027-01-01). Layer 0's keys and values depend on the normalised embeddings and one matrix only, so there the
+    /// prompt's must be the nearer to those of the float32 model.
     /// </summary>
     [Fact]
     public void SemanticStage_Prefill_Q8_MatchesTheStepLoopWithinQ8Error()
@@ -129,10 +129,15 @@ public sealed class BarkGptTests
         float[] prefillLast = gpt.Prefill(gpt.TokenEmbeddings(tokens), prefilled);
         Assert.Equal(tokens.Length, prefilled.Position);
 
-        for (int h = 0; h < BarkArchitecture.Heads; h++)
-            Assert.True(stepped.Layers[0].Keys(h).SequenceEqual(prefilled.Layers[0].Keys(h)), "layer 0 keys differ between prefill and the step loop");
-        for (int h = 0; h < BarkArchitecture.Heads; h++)
-            Assert.True(stepped.Layers[0].Values(h).SequenceEqual(prefilled.Layers[0].Values(h)), "layer 0 values differ between prefill and the step loop");
+        var floats = BarkCausalGpt.Load(name => tensors[name].Data, name => tensors.ContainsKey(name),
+            prefix: "semantic.", vocabIn: BarkArchitecture.SemanticInputVocab, vocabOut: BarkArchitecture.SemanticOutputVocab,
+            quantizeQ8: false);
+        var exact = floats.NewState();
+        floats.Prefill(floats.TokenEmbeddings(tokens), exact);
+        double stepError = FirstLayerError(stepped, exact), prefillError = FirstLayerError(prefilled, exact);
+        Console.WriteLine($"BARK_Q8 layer 0 keys and values against float32: steps {stepError:E3}, prefill {prefillError:E3}");
+        Assert.True(stepError < 0.02, $"layer 0 of the step loop is off by {stepError:E3}");
+        Assert.True(prefillError < stepError, $"layer 0 of prefill ({prefillError:E3}) should be nearer to float32 than that of the step loop ({stepError:E3})");
 
         double sqDiff = 0, sqRef = 0;
         for (int v = 0; v < last.Length; v++)
@@ -144,6 +149,23 @@ public sealed class BarkGptTests
         double relRms = Math.Sqrt(sqDiff / sqRef);
         Console.WriteLine($"BARK_Q8 prefill vs step: relative RMS logit diff {relRms:E3}, argmax equal {ArgMaxOf(last) == ArgMaxOf(prefillLast)}");
         Assert.True(relRms < 0.05, $"prefill logits differ from the step loop by relative RMS {relRms:E3}");
+    }
+
+    /// <summary>Relative RMS difference of the first layer's keys and values.</summary>
+    private static double FirstLayerError(BarkCausalGpt.State state, BarkCausalGpt.State exact)
+    {
+        double off = 0, power = 0;
+        void Add(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+        {
+            Assert.Equal(b.Length, a.Length);
+            for (int i = 0; i < a.Length; i++) { off += Math.Pow(a[i] - b[i], 2); power += Math.Pow(b[i], 2); }
+        }
+        for (int h = 0; h < BarkArchitecture.Heads; h++)
+        {
+            Add(state.Layers[0].Keys(h), exact.Layers[0].Keys(h));
+            Add(state.Layers[0].Values(h), exact.Layers[0].Values(h));
+        }
+        return Math.Sqrt(off / power);
     }
 
     private static int ArgMaxOf(float[] v)

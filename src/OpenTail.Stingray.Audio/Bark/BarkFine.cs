@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 using OpenTail.Stingray.Audio.PersonaPlex;
 
 namespace OpenTail.Stingray.Audio.Bark;
@@ -17,21 +18,12 @@ public sealed class BarkFineModel
 
     private readonly float[][] _embeds;   // [8][1056 * 768]
     private readonly float[] _position;   // [1024 * 768]
-    private readonly Block[] _blocks;
+    private readonly BarkBlock[] _blocks;
     private readonly float[] _finalNormWeight;
     private readonly float[] _finalNormBias;
     private readonly float[][] _heads;    // [7][1056 * 768]
 
-    private sealed class Block
-    {
-        public required float[] Norm1W, Norm1B, Norm2W, Norm2B;   // [768]
-        public required float[] AttProj;                          // [2304 * 768]
-        public required float[] OutProj;                          // [768 * 768]
-        public required float[] MlpIn;                            // [3072 * 768]
-        public required float[] MlpOut;                           // [768 * 3072]
-    }
-
-    private BarkFineModel(float[][] embeds, float[] position, Block[] blocks, float[] normW, float[] normB, float[][] heads)
+    private BarkFineModel(float[][] embeds, float[] position, BarkBlock[] blocks, float[] normW, float[] normB, float[][] heads)
     {
         _embeds = embeds;
         _position = position;
@@ -57,22 +49,24 @@ public sealed class BarkFineModel
             return v;
         }
 
+        DenseMatrix Weight(string name, int outDim, int inDim) => DenseMatrix.Create(Need(name, outDim * inDim), outDim, inDim, DensePrecision.Float32);
+
         var embeds = new float[CodebooksTotal][];
         for (int c = 0; c < CodebooksTotal; c++) embeds[c] = Need($"{P}input_embeds_layers.{c}.weight", Vocab * D);
-        var blocks = new Block[BarkArchitecture.Layers];
+        var blocks = new BarkBlock[BarkArchitecture.Layers];
         for (int l = 0; l < blocks.Length; l++)
         {
             string p = $"{P}layers.{l}.";
-            blocks[l] = new Block
+            blocks[l] = new BarkBlock
             {
-                Norm1W = Need(p + "layernorm_1.weight", D),
-                Norm1B = Need(p + "layernorm_1.bias", D),
-                Norm2W = Need(p + "layernorm_2.weight", D),
-                Norm2B = Need(p + "layernorm_2.bias", D),
-                AttProj = Need(p + "attn.att_proj.weight", 3 * D * D),
-                OutProj = Need(p + "attn.out_proj.weight", D * D),
-                MlpIn = Need(p + "mlp.in_proj.weight", BarkArchitecture.MlpHidden * D),
-                MlpOut = Need(p + "mlp.out_proj.weight", D * BarkArchitecture.MlpHidden),
+                Norm1 = Need(p + "layernorm_1.weight", D),
+                Norm1Bias = Need(p + "layernorm_1.bias", D),
+                Norm2 = Need(p + "layernorm_2.weight", D),
+                Norm2Bias = Need(p + "layernorm_2.bias", D),
+                AttProj = Weight(p + "attn.att_proj.weight", 3 * D, D),
+                OutProj = Weight(p + "attn.out_proj.weight", D, D),
+                MlpIn = Weight(p + "mlp.in_proj.weight", BarkArchitecture.MlpHidden, D),
+                MlpOut = Weight(p + "mlp.out_proj.weight", D, BarkArchitecture.MlpHidden),
             };
         }
         var heads = new float[CodebooksTotal - CodebooksGiven][];
@@ -88,15 +82,17 @@ public sealed class BarkFineModel
     }
 
     /// <summary>
-    /// Logits for codebook <paramref name="codebookIdx"/> (1 to 7) at every frame of the window. <paramref name="codes"/> is
+    /// Logits for codebook <paramref name="codebookIdx"/> (1 to 7) at the frames of the window from <paramref name="from"/> on. <paramref name="codes"/> is
     /// [frames][8]; the input at each frame is the sum of codebooks 0 to <paramref name="codebookIdx"/>.
     /// </summary>
-    public float[][] Logits(int[][] codes, int codebookIdx)
+    public float[][] Logits(int[][] codes, int codebookIdx, int from = 0)
     {
         ArgumentNullException.ThrowIfNull(codes);
         if (codebookIdx < CodebooksGiven || codebookIdx >= CodebooksTotal)
             throw new ArgumentOutOfRangeException(nameof(codebookIdx), codebookIdx, "Only codebooks 1 to 7 are predicted by the fine model.");
         int t = codes.Length;
+        ArgumentOutOfRangeException.ThrowIfNegative(from);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(from, t);
         if (t == 0 || t > BarkArchitecture.BlockSize) throw new ArgumentException("Window must have 1 to 1024 frames.", nameof(codes));
         const int D = BarkArchitecture.Hidden;
 
@@ -108,44 +104,17 @@ public sealed class BarkFineModel
             {
                 int tok = codes[f][c];
                 if (tok < 0 || tok >= Vocab) throw new ArgumentOutOfRangeException(nameof(codes), tok, "Code outside the fine vocabulary.");
-                for (int i = 0; i < D; i++) x[f * D + i] += _embeds[c][tok * D + i];
+                TensorPrimitives.Add(x.AsSpan(f * D, D), _embeds[c].AsSpan(tok * D, D), x.AsSpan(f * D, D));
             }
-            for (int i = 0; i < D; i++) x[f * D + i] += _position[f * D + i];
+            TensorPrimitives.Add(x.AsSpan(f * D, D), _position.AsSpan(f * D, D), x.AsSpan(f * D, D));
         }
 
-        for (int l = 0; l < _blocks.Length; l++)
-        {
-            Block b = _blocks[l];
-            var h = new float[t * D];
-            BarkCausalGpt.LayerNormRows(x, t, b.Norm1W, h, b.Norm1B);
-            var qkv = new float[t * 3 * D];
-            DenseKernels.LinearBatchedNoBias(h, b.AttProj, qkv, t, D, 3 * D);
-            var att = new float[t * D];
-            BarkAttention.Multihead(qkv, t, att, causal: false);
-            var proj = new float[t * D];
-            DenseKernels.LinearBatchedNoBias(att, b.OutProj, proj, t, D, D);
-            for (int i = 0; i < x.Length; i++) x[i] += proj[i];
-
-            var h2 = new float[t * D];
-            BarkCausalGpt.LayerNormRows(x, t, b.Norm2W, h2, b.Norm2B);
-            var mlp = new float[t * BarkArchitecture.MlpHidden];
-            DenseKernels.LinearBatchedNoBias(h2, b.MlpIn, mlp, t, D, BarkArchitecture.MlpHidden);
-            BarkCausalGpt.GeluRows(mlp);
-            var mlpOut = new float[t * D];
-            DenseKernels.LinearBatchedNoBias(mlp, b.MlpOut, mlpOut, t, BarkArchitecture.MlpHidden, D);
-            for (int i = 0; i < x.Length; i++) x[i] += mlpOut[i];
-        }
-
-        var final = new float[t * D];
-        BarkCausalGpt.LayerNormRows(x, t, _finalNormWeight, final, _finalNormBias);
-        var head = _heads[codebookIdx - CodebooksGiven];
-        var logits = new float[t * Vocab];
-        DenseKernels.LinearBatchedNoBias(final, head, logits, t, D, Vocab);
-        var rows = new float[t][];
-        for (int f = 0; f < t; f++) rows[f] = logits.AsSpan(f * Vocab, Vocab).ToArray();
-        return rows;
+        x = BarkBlocks.Run(_blocks, x, t, from, cache: null);
+        int n = t - from;
+        var final = new float[n * D];
+        BarkBlocks.LayerNormRows(x, n, _finalNormWeight, _finalNormBias, final);
+        var logits = new float[n * Vocab];
+        DenseKernels.LinearBatchedNoBias(final, _heads[codebookIdx - CodebooksGiven], logits, n, D, Vocab);
+        return [.. logits.Chunk(Vocab)];
     }
-
-
-
 }

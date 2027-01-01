@@ -23,6 +23,12 @@ public enum DensePrecision
 /// </summary>
 public sealed class DenseMatrix
 {
+    /// <summary>
+    /// From this many rows on, Q8 weights meet the inputs as floats in the blocked GEMM, and below it as int8. Measured on a Ryzen 5700G on 2027-01-01 with 2304 x 768 values: level at 12 to 16
+    /// rows, 1.1 against 2.7 ms at 64, 2.5 against 9 ms at 256 in a program that has just started; once it is warm the two differ by about a fifth. The floats are also the more exact.
+    /// </summary>
+    private const int ManyRows = 32;
+
     private readonly float[]? _f32;
     private readonly ushort[]? _bf16;
     private readonly byte[]? _q8;
@@ -89,46 +95,51 @@ public sealed class DenseMatrix
     }
 
     /// <summary>y = W x. Every float32 output is one managed dot product, so the result does not depend on the thread count.</summary>
-    public float[] Apply(float[] x)
+    public float[] Apply(float[] x) => Apply(x, Range.All);
+
+    /// <summary>As <see cref="Apply(float[])"/>, for these outputs only: a head of which only some tokens can follow need not work out the others.</summary>
+    public float[] Apply(float[] x, Range outputs)
     {
         ArgumentNullException.ThrowIfNull(x);
         if (x.Length != InDim) throw new ArgumentException($"Expected {InDim} inputs, got {x.Length}.", nameof(x));
-        var y = new float[OutDim];
+        (int first, int count) = outputs.GetOffsetAndLength(OutDim);
+        var y = new float[count];
         if (_q8 is not null)
         {
-            ApplyQ8(x, y, 1);
+            ApplyQ8(x, y, 1, first, count);
             return y;
         }
+        bool small = (long)count * InDim < 1 << 19;
         if (_bf16 is not null)
         {
             const int Rows = 32;
-            if (_bf16.Length < 1 << 19) ApplyBf16(x, y, 0, OutDim);
-            else Parallel.For(0, (OutDim + Rows - 1) / Rows, b => ApplyBf16(x, y, b * Rows, Math.Min(OutDim, (b + 1) * Rows)));
+            if (small) ApplyBf16(x, y, first, 0, count);
+            else Parallel.For(0, (count + Rows - 1) / Rows, b => ApplyBf16(x, y, first, b * Rows, Math.Min(count, (b + 1) * Rows)));
             return y;
         }
         float[] w = _f32!;
         int inDim = InDim;
-        if (w.Length < 1 << 19)
+        if (small)
         {
-            for (int o = 0; o < y.Length; o++) y[o] = TensorPrimitives.Dot(w.AsSpan(o * inDim, inDim), x);
+            for (int o = 0; o < y.Length; o++) y[o] = TensorPrimitives.Dot(w.AsSpan((first + o) * inDim, inDim), x);
             return y;
         }
         const int Block = 64;
-        Parallel.For(0, (OutDim + Block - 1) / Block, b =>
+        Parallel.For(0, (count + Block - 1) / Block, b =>
         {
             int to = Math.Min(y.Length, (b + 1) * Block);
-            for (int o = b * Block; o < to; o++) y[o] = TensorPrimitives.Dot(w.AsSpan(o * inDim, inDim), x);
+            for (int o = b * Block; o < to; o++) y[o] = TensorPrimitives.Dot(w.AsSpan((first + o) * inDim, inDim), x);
         });
         return y;
     }
 
     // Each block of rows pins its own spans for the whole call, so nothing pinned crosses a thread.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private unsafe void ApplyBf16(float[] x, float[] y, int from, int to)
+    private unsafe void ApplyBf16(float[] x, float[] y, int first, int from, int to)
     {
         fixed (ushort* wp = _bf16)
         fixed (float* xp = x)
-            for (int o = from; o < to; o++) y[o] = SimdKernels.DotBF16(wp + (long)o * InDim, xp, InDim);
+            for (int o = from; o < to; o++) y[o] = SimdKernels.DotBF16(wp + (long)(first + o) * InDim, xp, InDim);
     }
 
     /// <summary>
@@ -138,7 +149,7 @@ public sealed class DenseMatrix
     public void ApplyRows(ReadOnlySpan<float> input, Span<float> output, int rows)
     {
         if (input.Length < (long)rows * InDim || output.Length < (long)rows * OutDim) throw new ArgumentException("DenseMatrix: input or output too small.");
-        if (_q8 is not null) ApplyQ8(input, output, rows);
+        if (_q8 is not null) ApplyQ8(input, output, rows, 0, OutDim);
         else if (_f32 is not null) DenseKernels.LinearBatchedNoBias(input, _f32, output, rows, InDim, OutDim);
         else
             for (int r = 0; r < rows; r++) Apply(input.Slice(r * InDim, InDim).ToArray()).CopyTo(output[(r * OutDim)..]);
@@ -146,10 +157,14 @@ public sealed class DenseMatrix
 
     // Not inlined: the pinned regions must stay in this frame while the parallel mat-vec runs (see DenseKernels.LinearBatchedNoBias).
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private unsafe void ApplyQ8(ReadOnlySpan<float> x, Span<float> y, int rows)
+    private unsafe void ApplyQ8(ReadOnlySpan<float> x, Span<float> y, int rows, int first, int count)
     {
         fixed (byte* wp = _q8)
         fixed (float* xp = x, yp = y)
-            MultiTokenMatVec.MatVec(yp, wp, xp, rows, OutDim, InDim, DType.Q8_0);
+        {
+            byte* weights = wp + Q8_0WeightQuantizer.ByteSize(first, InDim);
+            if (rows >= ManyRows && PackedSgemmF32.CanGemmStreaming(DType.Q8_0, InDim)) PackedSgemmF32.GemmQuant(yp, xp, weights, DType.Q8_0, rows, count, InDim);
+            else MultiTokenMatVec.MatVec(yp, weights, xp, rows, count, InDim, DType.Q8_0);
+        }
     }
 }

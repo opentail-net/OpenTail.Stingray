@@ -57,7 +57,7 @@ public sealed class BarkAttentionTests
         for (int i = 0; i < qkv.Length; i++) qkv[i] = (float)(rng.NextDouble() * 2 - 1);
 
         var actual = new float[len * D];
-        BarkAttention.Multihead(qkv, len, actual, causal);
+        BarkBlocks.Attend(qkv, len, first: 0, actual, causal);
         float[] expected = Naive(qkv, len, causal);
 
         float maxDiff = 0;
