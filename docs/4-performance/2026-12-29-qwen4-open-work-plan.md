@@ -218,6 +218,8 @@ The [outside review](2026-12-29-qwen4-open-work-plan-review-notes.md) and the la
 
 >   2027-01-01: DSpark diagnostics now report raw proposed tokens and verification steps alongside accepted/verified drafts and phase times. The opt-in engine trace also reports steps when confidence trimming removes every draft. A synthetic regression covers full trimming, budget caps and counter reset. Release builds of the focused test project and CLI succeeded; 14/14 decoder tests passed with zero skips (MCP receipt aaf4597f752b48ea82bd3de62485be0b). Trained-draft latency remains unmeasured.
 
+>   2027-01-01: Text conversation-bank restores now require and restore matching Qwen DSpark taps when a draft is attached. Text snapshots save the taps within the existing bank budget, including snapshots created by plain requests. DSpark text completions also enter the bank. A checkpoint regression overwrote live taps with another request, then checked warm/cold text and tap parity (1/1, MCP receipt b0f41480d067408f982ba66d9fd7a70d). The focused engine DSpark tests passed 9/9 (receipt 594df547e911407c81c137519f9fa69c). Real trained-draft performance remains unmeasured.
+
 Completed cancellation and planning-fact fixes are recorded in the [completed record](../done/2026-12-29-qwen4-open-work-plan-completed-items-2026-12.md).
 
 ## Not doing (carried from P2)

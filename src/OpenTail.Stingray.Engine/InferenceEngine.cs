@@ -1013,25 +1013,37 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
     private ReadOnlySpan<float> PrefillSavingSharedStarts(int[] tokens, int from, int to, CancellationToken ct,
         Qwen4ExpForwardPass? streaming = null)
     {
-        if (_bank is { } bank && _fwd is IConversationStateHost host)
+        if (_bank is { } bank && _fwd is IConversationStateHost)
         {
             int message = ConversationBank.SystemPartEnd(tokens), common = bank.LongestCommonStart(tokens);
             foreach (int at in new[] { Math.Min(message, common), Math.Max(message, common) })
             {
                 if (at < from + ConversationBank.MinSharedTokens || at >= to || bank.Holds(tokens.AsSpan(0, at))) continue;
                 PrefillChunked(tokens, from, at, ct, streaming);
-                bank.Add(tokens[..at], host.SaveConversation(), shared: true);
+                if (SaveTextBankState() is { } state)
+                    bank.Add(tokens[..at], state, shared: true);
                 from = at;
             }
         }
         return PrefillChunked(tokens, from, to, ct, streaming);
     }
 
+    // A restored trunk must also restore its taps whenever a DSpark head is attached.
+    // Even a plain request can populate the bank for a later DSpark request.
+    private bool CanRestoreTextBankState(ISavedConversation state) =>
+        _dspark is null || _fwd is Qwen4ExpForwardPass qwen && qwen.CanReplayDSparkPrefix(state);
+
+    private ISavedConversation? SaveTextBankState()
+    {
+        if (_bank is null || _fwd is not IConversationStateHost host) return null;
+        if (_dspark is null) return host.SaveConversation();
+        return _fwd is Qwen4ExpForwardPass qwen ? qwen.SaveConversationWithTaps(_bank.BudgetBytes) : null;
+    }
+
     /// <summary>Keeps the state as it stands in the bank, under the first tokens of <paramref name="sequence"/> that it holds.</summary>
     private void BankConversation(IReadOnlyList<int> sequence, bool supersede)
     {
-        if (_bank is null || _fwd is not IConversationStateHost host) return;
-        ISavedConversation saved = host.SaveConversation();
+        if (_bank is null || SaveTextBankState() is not { } saved) return;
         if (saved.Length <= 0 || saved.Length > sequence.Count) { saved.Dispose(); return; }
         _bank.Add([.. sequence.Take(saved.Length)], saved, shared: false, supersede);
     }
@@ -1615,9 +1627,12 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                         }
                         // Another conversation, or the system prompt it shares with one, may be held further along than the
                         // pass's own snapshots. Restoring it drops those snapshots, so nothing is left to pair them with.
-                        if (_bank?.TakeLongest(tokens) is { } saved && saved.Length > prefixLen)
+                        if (_bank?.TakeLongest(tokens, CanRestoreTextBankState) is { } saved && saved.Length > prefixLen)
                         {
-                            ((IConversationStateHost)_fwd).RestoreConversation(saved);
+                            if (_dspark is not null && _fwd is Qwen4ExpForwardPass qwenWithTaps)
+                                qwenWithTaps.RestoreConversationWithTaps(saved);
+                            else
+                                ((IConversationStateHost)_fwd).RestoreConversation(saved);
                             _contTokens = null;
                             prefixLen = saved.Length;
                         }
@@ -1805,6 +1820,8 @@ public sealed partial class InferenceEngine : IInferenceEngine, IDisposable, IAs
                             if (_slotTokens is not null && mutatedSlotIdx >= 0)
                                 _slotTokens[mutatedSlotIdx] = snapDs;
                         }
+                        if (!mediaDSpark && !ct.IsCancellationRequested)
+                            BankConversation(fullSeq, supersede: false);
                         // DSparkDecoder.Decode never emits the stop token itself, so
                         // decodeTokens reaching MaxNewTokens means budget exhaustion.
                         channel.Writer.TryWrite(new GenerateChunk(

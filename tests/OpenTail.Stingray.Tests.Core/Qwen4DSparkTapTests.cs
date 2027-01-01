@@ -261,6 +261,53 @@ public sealed class Qwen4DSparkTapTests
     }
 
     [Fact]
+    public async Task CheckpointTextBankDSparkRestoresTapsAfterAnotherRequest()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_TEXT_PREFIX") == "1",
+            "Opt in to the checkpoint text-bank DSpark check.");
+        string? path = Qwen4ExpTestSupport.TrunkPath();
+        Assert.SkipUnless(path is not null, Qwen4ExpTestSupport.RequiredMessage);
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var pass = new Qwen4ExpForwardPass(model, hp, Qwen4ExpTensorSet.Load(model, hp, layers));
+        pass.EnableHiddenTaps([0, 3]);
+        var tok = GgufTokenizer.FromGgufModel(model);
+        var (thinkId, endThinkId) = tok.ReasoningTokens;
+        using var engine = new InferenceEngine(pass, tok, "qwen4exp", thinkId, endThinkId);
+        var draft = new RecordingDraft(pass.HiddenTapDim, pass.VocabSize) { CaptureRows = true };
+        engine.AttachDSparkDraft(draft);
+        engine.ConversationCacheBytes = 4L << 30;
+        const string first = "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n";
+        const string other = "<|im_start|>user\nWrite a short poem about rain.<|im_end|>\n<|im_start|>assistant\n";
+        async Task<(string Text, long Reused, float[] Taps)> Read(string prompt, SpecType spec, int count)
+        {
+            long before = engine.PrefillTokensReused;
+            var text = new System.Text.StringBuilder();
+            var sp = new SamplingParams { Temperature = 0, MaxNewTokens = count, RepetitionPenalty = 1,
+                ThinkingDisabled = true, SpecType = spec };
+            await foreach (var chunk in engine.GenerateChunksAsync(prompt, sp))
+                if (chunk.Kind == GenerateChunkKind.Text) text.Append(chunk.Text);
+            return (text.ToString(), engine.PrefillTokensReused - before, draft.FirstProposalRows ?? []);
+        }
+        var initial = await Read(first, SpecType.None, 1);
+        Assert.True(engine.ConversationCacheEntries > 0, "The first request did not save a conversation.");
+        string extended = first + initial.Text + " more";
+        int[] firstTokens = tok.Encode(first).ToArray(), extendedTokens = tok.Encode(extended).ToArray();
+        Assert.True(extendedTokens.AsSpan(0, firstTokens.Length).SequenceEqual(firstTokens));
+        await Read(other, SpecType.None, 1); // Overwrite the live tap rows.
+        var warm = await Read(extended, SpecType.DSpark, 2);
+        Assert.InRange(warm.Reused, firstTokens.Length - 1, long.MaxValue);
+        engine.ConversationCacheBytes = 0;
+        engine.Reset();
+        var cold = await Read(extended, SpecType.DSpark, 2);
+        Assert.Equal(0, cold.Reused);
+        Assert.Equal(cold.Text, warm.Text);
+        Assert.NotEmpty(warm.Taps);
+        Assert.True(Relative(cold.Taps, warm.Taps) < 0.0001);
+    }
+
+    [Fact]
     public async Task CheckpointPictureDSparkRestoresPrefixTaps()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_DSPARK_PICTURE_PREFIX") == "1",
