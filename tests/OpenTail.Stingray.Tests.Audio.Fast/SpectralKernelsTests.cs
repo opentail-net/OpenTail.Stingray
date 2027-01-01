@@ -37,10 +37,13 @@ public sealed class SpectralKernelsTests
         }
     }
 
-    /// <summary>A sound taken apart in overlapping columns comes back whole, and what no column reaches is silent. 70 columns are more than are done together.</summary>
+    /// <summary>A sound taken apart in overlapping columns comes back whole, and what no column reaches is silent. 64 takes the halving way, the others the product of matrices.
+    /// 70 and 520 columns are more than are done together.</summary>
     [Theory]
     [InlineData(64, 16, 70)]
     [InlineData(20, 5, 9)]
+    [InlineData(12, 4, 520)]
+    [InlineData(736, 184, 5)] // ZONOS3
     public void InverseStft_GivesTheSoundBack(int nFft, int hop, int columns)
     {
         int bins = nFft / 2 + 1, all = (columns - 1) * hop + nFft, skip = nFft / 2;
@@ -61,5 +64,34 @@ public sealed class SpectralKernelsTests
         SpectralKernels.InverseStft(real, imag, columns, nFft, hop, skip, back);
         for (int i = 0; i < all - skip - hop; i++) Assert.Equal(sound[skip + i], back[i], 1e-3f);
         Assert.All(back[^10..], value => Assert.Equal(0f, value));
+    }
+
+    /// <summary>The product of matrices is at least as close to the exact sum (in double precision) as the plain sum in floats is. 1280 is Bark's size, 1920 NeuTTS's.</summary>
+    [Theory]
+    [InlineData(1280)]
+    [InlineData(1920)]
+    public void InverseStft_AsAProduct_IsNoFurtherFromTheExactSum(int nFft)
+    {
+        int bins = nFft / 2 + 1;
+        float[] real = Noise(bins, 5), imag = Noise(bins, 6), window = SpectralKernels.CreateHannWindow(nFft), plain = new float[nFft], product = new float[nFft];
+        for (int k = 0; k < bins; k++) (real[k], imag[k]) = (real[k] / (1 + k), imag[k] / (1 + k)); // as in speech, the low frequencies are the loud ones
+        (imag[0], imag[^1]) = (0, 0);
+        SpectralKernels.InverseRealFft(real, imag, plain);
+        SpectralKernels.InverseStft(real, imag, columns: 1, nFft, hop: nFft / 4, skip: 0, product);
+        double plainError = 0, productError = 0;
+        for (int t = nFft / 8; t < nFft - nFft / 8; t++) // where the window is well away from 0
+        {
+            double exact = real[0] + (t % 2 == 0 ? real[^1] : -real[^1]);
+            for (int k = 1; k < bins - 1; k++)
+            {
+                double angle = 2 * Math.PI * ((long)k * t % nFft) / nFft;
+                exact += 2 * (real[k] * Math.Cos(angle) - imag[k] * Math.Sin(angle));
+            }
+            exact /= nFft;
+            plainError += Math.Pow(plain[t] - exact, 2);
+            productError += Math.Pow((double)product[t] * window[t] - exact, 2); // a lone column comes out divided by its window
+        }
+        TestContext.Current.TestOutputHelper?.WriteLine($"{nFft}: plain sum {Math.Sqrt(plainError):E2}, product {Math.Sqrt(productError):E2}");
+        Assert.True(productError <= 1.1 * plainError, $"product {productError:E2}, plain sum {plainError:E2}");
     }
 }

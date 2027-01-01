@@ -14,22 +14,37 @@ internal static class CodecTransformerKernels
     internal readonly record struct LayerWeights(float[] AttnNorm, float[] Q, float[]? K, float[]? V, float[] O, float[] AttnScale,
         float[] FfnNorm, float[] Gate, float[] Up, float[] Down, float[] FfnScale);
 
-    /// <summary>One layer's weights with LayerNorm and GELU, linear ones [out, in]; <see cref="Q"/> holds q, k and v fused.</summary>
-    internal readonly record struct GeluLayerWeights(float[] AttnNorm, float[] AttnNormBias, float[] Q, float[] O, float[] AttnScale,
-        float[] FfnNorm, float[] FfnNormBias, float[] Up, float[] Down, float[] FfnScale);
+    /// <summary>One layer's weights with LayerNorm and GELU; <see cref="Q"/> holds q, k and v fused.</summary>
+    internal readonly record struct GeluLayerWeights(float[] AttnNorm, float[] AttnNormBias, DenseMatrix Q, DenseMatrix O, float[] AttnScale,
+        float[] FfnNorm, float[] FfnNormBias, DenseMatrix Up, DenseMatrix Down, float[] FfnScale);
+
+    /// <summary>
+    /// The memory for what layers write in between, made once for all layers of a decoder: a layer over a thousand rows writes 50 MB, and new memory costs about as much as the arithmetic on it.
+    /// </summary>
+    /// <param name="narrow">The most values that any layer's rows hold, or its queries.</param>
+    /// <param name="wide">The most that the wide part of any layer holds, or its queries, keys and values together.</param>
+    internal sealed class Room(int narrow, int wide)
+    {
+        public readonly float[] Normed = new float[narrow], Result = new float[narrow], Query = new float[narrow], Key = new float[narrow], Value = new float[narrow], Seen = new float[narrow], Wide = new float[wide];
+    }
 
     /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it.</summary>
-    internal static void GeluLayer(float[] x, int t, in GeluLayerWeights w, int heads, int headDim, int window, float eps, in Rope rope)
+    internal static void GeluLayer(float[] x, int t, in GeluLayerWeights w, int heads, int headDim, int window, float eps, in Rope rope, Room room)
     {
-        int dim = w.AttnNorm.Length, ffn = w.Up.Length / dim;
-        var normed = new float[t * dim];
+        int dim = w.AttnNorm.Length, ffn = w.Up.OutDim, width = heads * headDim;
+        float[] normed = room.Normed, wide = room.Wide, result = room.Result, q = room.Query, k = room.Key, v = room.Value, seen = room.Seen;
         RowKernels.LayerNormRows(x, normed, t, dim, w.AttnNorm, w.AttnNormBias, eps);
-        Attend(x, normed, t, w.Q, null, null, w.O, w.AttnScale, heads, headDim, window, rope);
+        w.Q.ApplyRows(normed, wide, t);
+        Split(wide, q, k, v, t, width);
+        Attend(q, k, v, seen, t, heads, headDim, window, rope);
+        w.O.ApplyRows(seen, result, t);
+        AddScaledRows(x, result, w.AttnScale, t);
 
         RowKernels.LayerNormRows(x, normed, t, dim, w.FfnNorm, w.FfnNormBias, eps);
-        var up = Linear(normed, w.Up, t, dim, ffn);
-        SimdKernels.ParallelForCapped(0, t, i => ErfGelu.InPlace(up.AsSpan(i * ffn, ffn)));
-        AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
+        w.Up.ApplyRows(normed, wide, t);
+        SimdKernels.ParallelForCapped(0, t, i => ErfGelu.InPlace(wide.AsSpan(i * ffn, ffn)));
+        w.Down.ApplyRows(wide, result, t);
+        AddScaledRows(x, result, w.FfnScale, t);
     }
 
     /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it.</summary>
@@ -38,7 +53,16 @@ internal static class CodecTransformerKernels
         int dim = w.AttnNorm.Length, ffn = w.Gate.Length / dim;
         var normed = new float[t * dim];
         RowKernels.RmsNormRows(x, normed, t, dim, w.AttnNorm, eps);
-        Attend(x, normed, t, w.Q, w.K, w.V, w.O, w.AttnScale, heads, headDim, window, rope);
+        int width = heads * headDim;
+        float[] q, k, v, seen = new float[t * width];
+        if (w.K is { } wk && w.V is { } wv) (q, k, v) = (Linear(normed, w.Q, t, dim, width), Linear(normed, wk, t, dim, width), Linear(normed, wv, t, dim, width));
+        else
+        {
+            (q, k, v) = (new float[t * width], new float[t * width], new float[t * width]);
+            Split(Linear(normed, w.Q, t, dim, 3 * width), q, k, v, t, width);
+        }
+        Attend(q, k, v, seen, t, heads, headDim, window, rope);
+        AddScaledRows(x, Linear(seen, w.O, t, width, dim), w.AttnScale, t);
 
         RowKernels.RmsNormRows(x, normed, t, dim, w.FfnNorm, eps);
         var gate = Linear(normed, w.Gate, t, dim, ffn);
@@ -49,30 +73,31 @@ internal static class CodecTransformerKernels
         AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
     }
 
-    /// <summary>x += attention(normed) * scale.</summary>
-    private static void Attend(float[] x, float[] normed, int t, float[] wq, float[]? wk, float[]? wv, float[] wo, float[] scale, int heads, int headDim, int window, in Rope rope)
+    /// <summary>Queries, keys and values that one matrix gave side by side.</summary>
+    private static void Split(float[] fused, float[] q, float[] k, float[] v, int t, int width)
     {
-        int dim = scale.Length, width = heads * headDim;
-        float[] q, k, v;
-        if (wk is not null && wv is not null) (q, k, v) = (Linear(normed, wq, t, dim, width), Linear(normed, wk, t, dim, width), Linear(normed, wv, t, dim, width));
-        else
+        for (int i = 0; i < t; i++)
         {
-            var fused = Linear(normed, wq, t, dim, 3 * width);
-            (q, k, v) = (new float[t * width], new float[t * width], new float[t * width]);
-            for (int i = 0; i < t; i++)
-            {
-                var row = fused.AsSpan(i * 3 * width, 3 * width);
-                row[..width].CopyTo(q.AsSpan(i * width));
-                row.Slice(width, width).CopyTo(k.AsSpan(i * width));
-                row[(2 * width)..].CopyTo(v.AsSpan(i * width));
-            }
+            var row = fused.AsSpan(i * 3 * width, 3 * width);
+            row[..width].CopyTo(q.AsSpan(i * width));
+            row.Slice(width, width).CopyTo(k.AsSpan(i * width));
+            row[(2 * width)..].CopyTo(v.AsSpan(i * width));
         }
+    }
+
+    private static void Attend(float[] q, float[] k, float[] v, float[] output, int t, int heads, int headDim, int window, in Rope rope)
+    {
         rope.Apply(q, t, heads);
         rope.Apply(k, t, heads);
 
-        var context = new float[t * width];
-        PackedAttention.Run(q, k, v, context, t, t, heads, headDim, range: i => (Math.Max(0, i - window + 1), i + 1));
-        AddScaledRows(x, Linear(context, wo, t, width, dim), scale, t);
+        PackedAttention.Run(q, k, v, output, t, t, heads, headDim, range: i => (Math.Max(0, i - window + 1), i + 1));
+    }
+
+    internal static float[] Linear(float[] x, DenseMatrix weight, int rows)
+    {
+        var y = new float[rows * weight.OutDim];
+        weight.ApplyRows(x, y, rows);
+        return y;
     }
 
     internal static float[] Linear(float[] x, float[] weight, int rows, int inDim, int outDim)
@@ -100,14 +125,15 @@ internal static class CodecTransformerKernels
         private readonly bool _interleaved;
 
         internal Rope(int t, int headDim, float freqBase, bool interleaved)
+            : this(t, [.. Enumerable.Range(0, headDim / 2).Select(i => 1f / MathF.Pow(freqBase, 2f * i / headDim))], length: 1f, interleaved) { }
+
+        /// <summary>With the angles of a file: value pair i turns by <paramref name="frequencies"/>[i] for every <paramref name="length"/> positions.</summary>
+        internal Rope(int t, float[] frequencies, float length, bool interleaved)
         {
-            int half = headDim / 2;
-            (_cos, _sin, _headDim, _interleaved) = (new float[t * half], new float[t * half], headDim, interleaved);
+            int half = frequencies.Length;
+            (_cos, _sin, _headDim, _interleaved) = (new float[t * half], new float[t * half], 2 * half, interleaved);
             for (int i = 0; i < half; i++)
-            {
-                float freq = 1f / MathF.Pow(freqBase, 2f * i / headDim);
-                for (int p = 0; p < t; p++) (_sin[p * half + i], _cos[p * half + i]) = MathF.SinCos(p * freq);
-            }
+                for (int p = 0; p < t; p++) (_sin[p * half + i], _cos[p * half + i]) = MathF.SinCos(p / length * frequencies[i]);
         }
 
         /// <summary>Turns every head of <paramref name="x"/> [t, heads * headDim] by its position; the first row is at position <paramref name="first"/>.</summary>

@@ -21,13 +21,9 @@ Hugging Face lists them; licence terms were not reviewed beyond the tag.
 | 10 | Llasa-1B (`HKUSTAudio/Llasa-1B`) | 2,004 / 103 (Llasa-1B); 2,208 / 44 (Multilingual) | cc-by-nc-4.0 | 2.6 GB | Llama LLM (vocab 193,800), XCodec2 codec | Llama (exists); Vocos decoder (`VocosVocoder`) | Medium | **Queued.** XCodec2 port is the main work |
 | 11 | MaskGCT (`Amphion/MaskGCT`) | 515 / 309 | cc-by-nc-4.0 | 6.1 GB, six files | Semantic codec, T2S and S2A models, acoustic codec, w2v-BERT | none | Large | **Deferred.** Lowest downloads of the eleven |
 
-## ZONOS3-Mini: integration gate (2026-12-27)
+## ZONOS3-Mini
 
-**Status: not implemented or admitted in Stingray.** No ZONOS3 checkpoint was found in `F:\_models\tts` during this review, and Stingray has no ZONOS3 pipeline, engine alias, CLI route, server registration, or model-catalog entry. The model name must not appear as a runnable option until an engine can actually generate audio.
-
-The local upstream reference checkout `example/llama.cpp` is at `5fb05ec11aa0f419d30ec9e6a15a9ef6f6fae912`. Its ZONOS3-specific path spans `conversion/zonos3.py`, `src/models/zonos3.cpp`, and `tools/mtmd/models/zonos3-gen.cpp` / `zonos3-spkenc.cpp`, with generation and streaming audio synthesis in `tools/mtmd/mtmd-helper-gen.cpp` and `mtmd-audio.cpp`. This is a multi-artifact TTS pipeline, not a single language-model call. The local build has `llama.dll` and `mtmd.dll`, but no dedicated ZONOS3 TTS C ABI was found. Those ignored example-build DLLs are not a Stingray deployment dependency or an in-process integration contract.
-
-**Promotion gate:** (1) choose and pin a supported distributable host ABI or implement the necessary stages in C#; (2) identify and obtain the exact ZONOS3-Mini GGUF and companion projector files, recording licence and file layout; (3) add the `ITextToSpeechPipeline`, CLI/server/catalog routing only after the runtime boundary is real; (4) add synthetic tests for argument validation, missing companion files, native error propagation, and audio result shape; and (5) have the owner run focused Windows CPU parity and real-checkpoint smoke tests before updating `docs/STATUS.md`. The native llama.cpp sample is useful as an independent reference, not evidence that a Stingray port is correct or admitted.
+Registered as speech engine `zonos` on 2027-01-01, in our own code: [plan and results](../2-coverage/2027-01-01-popular-speech-models-plan.md#5-zonos3-mini). ZONOS2 and v0.1 are not covered.
 
 ## Sources
 

@@ -120,10 +120,12 @@ What it is: four networks in ONNX files: how long (3.7 MB), the text (36 MB), th
 | ConvNeXt blocks, attention, flow steps | similar parts in F5-TTS, Vocos and VITS |
 | Character table, language tags, speed | no, small |
 
-- [ ] 3.1 The four networks, each against the original ONNX file run with ONNX Runtime in a test: an exact reference that we already have on board.
-- [ ] 3.2 Whole sentences in English, words checked.
-- [ ] 3.3 Speed pass. Aim: faster than the sound plays by a wide margin, and ahead of audio.cpp. This is the model where speed is the reason to have it.
-- [ ] 3.4 Long text in pieces; 8 steps by default, `Steps` lets the caller choose.
+- [x] 3.1 The four networks against the makers' ONNX files, two sentences, voices F1 and M3, each network given the reference's own input: length 2.1154456 s against 2.1154454 and 7.1305957 against 7.1305943; text 119.6 and 120.2 dB; each of the 8 flow steps 101 to 130 dB; sound 105.6 and 102.6 dB. All four in a row, from text to sound: 97.7 and 81.7 dB. A part of the recording is kept as a test fixture (`supertonic3-onnx.bin`), so the tests need neither the ONNX files nor ONNX Runtime.
+- [x] 3.2 English (Whisper base and UTMOS, 24 clips each: four texts, voices F1 and M3, three seeds): 21 exact and 3 of 1,146 words off, score 4.45 (F1) and 4.38 (M3); audio.cpp 20 exact, 4 off, 4.49 and 4.35. Four more clips through the server, all exact.
+  - The first count had F1 lose "In the evening the" in every long clip. That was Whisper, not the voice: with `--no-timestamps` our recogniser steps a full 30 s at a time and can lose the words on the edge. In its usual mode, which goes on from the last finished sentence, it hears them all.
+  - [ ] `stingray transcribe --no-timestamps` could work with timestamps and only leave them out of the answer, so that it no longer loses words at 30 s. To be checked against the original's behaviour first.
+- [x] 3.3 Speed, provisional (the computer was busy; ours and audio.cpp in turn): 0.07 to 0.16 s of work per second of speech in the native build, audio.cpp 0.12 to 0.17 ([table](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md)). Memory 1.0 to 0.52 GB with the same sound bit for bit: the weights are packed straight from the file instead of through two copies, and the 60 MB of sample recordings in the file are no longer read (that helps every packed audio.cpp file).
+- [x] 3.4 Long text in pieces of at most 300 letters with 0.3 s between them, as the makers do; 8 steps by default, `--nfe` changes it.
 
 Only the ten voices are published, so no voice copying.
 
@@ -163,10 +165,13 @@ What it is: 11 layers, 1024 wide. Nine use Gated DeltaNet and two ordinary atten
 | Speaker vector from a clip (45 MB) | no |
 | Numbers and dates read aloud, by language | English yes |
 
-- [ ] 5.1 Backbone against the maker's own C++ code (`Zyphra/ZONOS3`, `servers/ggml`), sampling off.
-- [ ] 5.2 Decoder from known codes.
-- [ ] 5.3 Speech with a ready speaker vector, English, words checked.
-- [ ] 5.4 Speaker vector from a clip, so that it copies voices.
+- [x] 5.1 Backbone against audio.cpp (`4b3ff2cc`), which follows the maker's own C++ code. **With sampling off this model only repeats its code for silence**, so the first comparison, made that way, proved nothing and was thrown away. On two drawn sentences:
+  - run freely, the likeliest code is the same in 605 of 660 and 887 of 970 cases; all but one of the others are within 2 points of chance; 3% of the chance moves;
+  - the cause is audio.cpp's rounding of the inputs of its 8-bit and 4-bit products. With each layer given the reference's own input and ours rounded the same way, all 22 outputs agree to 0.02 to 0.68% (0.02 to 1.53% without) and the likeliest code to 658 of 660, with 0.07% of the chance moved. Ours keeps the exact inputs.
+- [x] 5.2 Decoder from the reference's codes: 54.8 and 76.7 dB. Its two inverse Fourier sizes (736 and 2208) go through one matrix product for all columns, which NeuTTS and Bark (through Vocos) now use as well: 25 times closer to the exact sum than before (5e-9 against 1.2e-7), which changes their sound by at most 2 units of 32,768. The other voices compared with the build before (Kokoro, Piper, MeloTTS, MOSS Nano, the original Chatterbox, Orpheus, Kyutai, OmniVoice, VoxCPM2, Higgs) give the same file, bit for bit.
+- [x] 5.3 Speech in ready voices (Whisper base and UTMOS, 9 clips each, three texts, three seeds): 7 exact and 5 of 219 words off, score 4.39; audio.cpp 5 exact, 12 off, 4.40. What is off comes after "The train leaves at six.": the model sometimes adds a word or two to so short a text, in both programs. Six long texts in pieces: 11 of 708 words off.
+- [x] 5.4 Speaker vector from a clip: cosine 0.9999999 with audio.cpp's. Four clips in a copied voice, all exact.
+- [x] 5.6 Speed: 0.17 to 0.25 s of work per second of speech in the native build, audio.cpp 0.23 to 0.28 ([table](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md)); the first version took 0.41. The owner is content with it (2027-01-01). What helped: threads kept awake between rows (`SimdKernels.ForWriting`), all memory made once, codebooks drawn side by side, and sigmoid in place of `TensorPrimitives.Tanh`, which .NET works out one value at a time. Piper, MeloTTS, MMS-TTS, RVC and Kokoro still use that tanh: to be measured one by one later.
 - 5.5 dropped: more languages (owner, above).
 
 Left out: copying a voice through its codes as well (its encoder is a further 4 GB) and the small editing add-ons. This replaces item 19 of the [llama.cpp port wave plan](2026-11-28-llama-cpp-port-wave-plan.md).

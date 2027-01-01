@@ -36,6 +36,26 @@ public sealed unsafe class PackedLinearF32 : IDisposable
             _plain = weight;
     }
 
+    /// <summary>A layer packed straight from a file in memory, without an array in between.</summary>
+    /// <param name="turned">The weight is [inDim, outDim], as ONNX files have those of MatMul.</param>
+    public static PackedLinearF32 From(ReadOnlySpan<float> weight, float[]? bias, int outDim, int inDim, bool turned = false)
+    {
+        if (weight.Length != (long)outDim * inDim) throw new ArgumentException($"PackedLinearF32: weight has {weight.Length} floats, expected {outDim}x{inDim}.", nameof(weight));
+        if (bias is not null && bias.Length != outDim) throw new ArgumentException($"PackedLinearF32: bias has {bias.Length} floats, expected {outDim}.", nameof(bias));
+        if (PackedSgemmF32.IsSupported)
+            fixed (float* wp = weight)
+                return new(turned ? PackedSgemmF32.PackWeightsStrided(wp, outDim, inDim, 1, outDim) : PackedSgemmF32.PackWeights(wp, outDim, inDim), bias, outDim, inDim);
+        var rows = new float[weight.Length];
+        for (int i = 0; i < rows.Length; i++) rows[i] = turned ? weight[i % inDim * outDim + i / inDim] : weight[i];
+        return new(rows, bias, outDim, inDim);
+    }
+
+    private PackedLinearF32(float* packed, float[]? bias, int outDim, int inDim)
+    {
+        _packed = packed;
+        (Bias, OutDim, InDim) = (bias, outDim, inDim);
+    }
+
     private PackedLinearF32(DType type, byte* stored, float[]? bias, int outDim, int inDim)
     {
         _stored = stored;

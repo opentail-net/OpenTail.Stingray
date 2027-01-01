@@ -29,15 +29,21 @@ public static class VitsAttentionKernels
         float[] convOWeight, float[] convOBias,
         float[] embRelK, float[] embRelV)
     {
-        int headDim = dim / heads;
-        float scale = 1f / MathF.Sqrt(headDim);
         var rows = Transpose(x, dim, t);
         var q = LinearRows(rows, dim, t, convQWeight, convQBias, dim);
         var k = LinearRows(rows, dim, t, convKWeight, convKBias, dim);
         var v = LinearRows(rows, dim, t, convVWeight, convVBias, dim);
         var context = new float[t * dim];
+        AttendKnowingDistance(q, k, v, context, t, heads, dim / heads, window, embRelK, embRelV);
+        return Transpose(LinearRows(context, dim, t, convOWeight, convOBias, dim), t, dim);
+    }
 
-        PackedAttention.Run(q, k, v, context, t, t, heads, headDim,
+    /// <summary>The attention of <see cref="RelPositionSelfAttention"/> alone, over rows [t, heads * headDim].</summary>
+    internal static void AttendKnowingDistance(float[] q, float[] k, float[] v, float[] output, int t, int heads, int headDim, int window, float[] embRelK, float[] embRelV)
+    {
+        int dim = heads * headDim;
+        float scale = 1f / MathF.Sqrt(headDim);
+        PackedAttention.Run(q, k, v, output, t, t, heads, headDim,
             edit: (h, i, scores) =>
             {
                 var query = q.AsSpan(i * dim + h * headDim, headDim);
@@ -49,8 +55,6 @@ public static class VitsAttentionKernels
                 for (int j = Math.Max(0, i - window); j <= Math.Min(t - 1, i + window); j++)
                     TensorPrimitives.MultiplyAdd(embRelV.AsSpan((j - i + window) * headDim, headDim), weights[j], result, result);
             });
-
-        return Transpose(LinearRows(context, dim, t, convOWeight, convOBias, dim), t, dim);
     }
 
     /// <summary>Per-timestep 1x1 conv (a Linear applied independently at every timestep), input/output channel-first.</summary>

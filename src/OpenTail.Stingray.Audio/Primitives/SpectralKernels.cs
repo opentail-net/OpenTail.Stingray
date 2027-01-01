@@ -155,6 +155,26 @@ internal static unsafe class SpectralKernels
         for (int t = 0; t < n; t++) output[t] /= n;
     }
 
+    private static readonly ConcurrentDictionary<int, (DenseMatrix Cosines, DenseMatrix Sines)> HalfWaves = new();
+
+    /// <summary>
+    /// What <see cref="InverseRealFft"/> adds up, as two matrices [time, frequency] for the first half of the samples: for many columns at once their product takes a fraction of the time, and
+    /// most sizes that are no power of two have no quick transform here.
+    /// </summary>
+    private static (DenseMatrix Cosines, DenseMatrix Sines) CreateHalfWaves(int n)
+    {
+        int bins = n / 2 + 1;
+        float[] cosines = new float[bins * bins], sines = new float[bins * bins], cos = new float[n], sin = new float[n];
+        for (int i = 0; i < n; i++) (sin[i], cos[i]) = ((float)(-2 * Math.Sin(2 * Math.PI * i / n) / n), (float)(2 * Math.Cos(2 * Math.PI * i / n) / n));
+        for (int t = 0; t < bins; t++)
+        {
+            int row = t * bins;
+            for (int k = 1, at = t; k < bins - 1; k++, at = at + t < n ? at + t : at + t - n) (cosines[row + k], sines[row + k]) = (cos[at], sin[at]);
+            (cosines[row], cosines[row + bins - 1]) = (1f / n, (t % 2 == 0 ? 1f : -1f) / n); // the lowest and the highest frequency count once
+        }
+        return (DenseMatrix.Create(cosines, bins, bins, DensePrecision.Float32), DenseMatrix.Create(sines, bins, bins, DensePrecision.Float32));
+    }
+
     private static uint Reversed(uint bits)
     {
         bits = (bits >> 1) & 0x55555555 | (bits & 0x55555555) << 1;
@@ -171,21 +191,39 @@ internal static unsafe class SpectralKernels
     /// <param name="output">As many samples as are wanted; those that no column reaches are 0.</param>
     public static void InverseStft(float[] real, float[] imag, int columns, int nFft, int hop, int skip, Span<float> output)
     {
-        const int together = 64;
-        int bins = nFft / 2 + 1, all = (columns - 1) * hop + nFft;
-        float[] window = CreateHannWindow(nFft), sum = new float[all], weight = new float[all], samples = new float[Math.Min(together, columns) * nFft];
+        bool product = !BitOperations.IsPow2(nFft) && nFft % 2 == 0;
+        int together = product ? 512 : 64, bins = nFft / 2 + 1, all = (columns - 1) * hop + nFft;
+        float[] window = CreateHannWindow(nFft), squares = new float[nFft], sum = new float[all], weight = new float[all], samples = new float[Math.Min(together, columns) * nFft];
+        float[] even = product ? new float[Math.Min(together, columns) * bins] : [], odd = product ? new float[even.Length] : [];
+        TensorPrimitives.Multiply(window, window, squares);
         for (int first = 0; first < columns; first += together)
         {
             int count = Math.Min(together, columns - first);
-            Parallel.For(0, count, i => InverseRealFft(real.AsSpan((first + i) * bins, bins), imag.AsSpan((first + i) * bins, bins), samples.AsSpan(i * nFft, nFft)));
+            if (product)
+            {
+                var (cosines, sines) = HalfWaves.GetOrAdd(nFft, CreateHalfWaves);
+                cosines.ApplyRows(real.AsSpan(first * bins, count * bins), even, count);
+                sines.ApplyRows(imag.AsSpan(first * bins, count * bins), odd, count);
+            }
+            Parallel.For(0, count, i =>
+            {
+                var column = samples.AsSpan(i * nFft, nFft);
+                if (product)
+                {
+                    // The cosines are the same read backwards and the sines change sign, so the second half comes from the first.
+                    ReadOnlySpan<float> e = even.AsSpan(i * bins, bins), o = odd.AsSpan(i * bins, bins);
+                    TensorPrimitives.Add(e, o, column[..bins]);
+                    TensorPrimitives.Subtract(e[1..^1], o[1..^1], column[bins..]);
+                    column[bins..].Reverse();
+                }
+                else InverseRealFft(real.AsSpan((first + i) * bins, bins), imag.AsSpan((first + i) * bins, bins), column);
+                TensorPrimitives.Multiply(column, window, column);
+            });
             for (int i = 0; i < count; i++)
             {
-                int start = (first + i) * hop;
-                for (int n = 0; n < nFft; n++)
-                {
-                    sum[start + n] += samples[i * nFft + n] * window[n];
-                    weight[start + n] += window[n] * window[n];
-                }
+                Span<float> at = sum.AsSpan((first + i) * hop, nFft), weights = weight.AsSpan((first + i) * hop, nFft);
+                TensorPrimitives.Add(at, samples.AsSpan(i * nFft, nFft), at);
+                TensorPrimitives.Add(weights, squares, weights);
             }
         }
         for (int i = 0; i < output.Length; i++)

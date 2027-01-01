@@ -198,4 +198,25 @@ public sealed unsafe class FloatPromptProductTests
         if (dtype == DType.Q5_K) q |= (x[16 + inPair] >> sub & 1) << 4;
         return (float)BitConverter.ToHalf(x) * scale * q - (float)BitConverter.ToHalf(x[2..]) * min;
     }
+
+    [Theory]
+    [InlineData(1, 7)]
+    [InlineData(37, 20)]
+    public void ALayerPackedStraightFromAFile_IsTheSameLayer(int n, int k)
+    {
+        var rng = new Random(3);
+        float[] Some(int count) => [.. Enumerable.Range(0, count).Select(_ => rng.NextSingle() * 2 - 1)];
+        float[] rows = Some(n * k), bias = Some(n), x = Some(3 * k), turned = new float[n * k];
+        for (int o = 0; o < n; o++)
+            for (int i = 0; i < k; i++) turned[i * n + o] = rows[o * k + i];
+        float[] Answer(PackedLinearF32 layer)
+        {
+            var y = new float[3 * n];
+            using (layer) layer.Forward(x, y, 3);
+            return y;
+        }
+        float[] expected = Answer(new PackedLinearF32(rows, bias, n, k));
+        Assert.Equal(expected, Answer(PackedLinearF32.From(rows, bias, n, k)));
+        Assert.Equal(expected, Answer(PackedLinearF32.From(turned, bias, n, k, turned: true)));
+    }
 }

@@ -37,6 +37,8 @@ public static class ServerEnvironmentOverrides
             ["moss"] = ("STINGRAY_TTS_MOSS", "STINGRAY_TTS_MOSS_AUX"),
             ["higgs"] = ("STINGRAY_TTS_HIGGS", "STINGRAY_TTS_HIGGS_AUX"),
             ["vibevoice"] = ("STINGRAY_TTS_VIBEVOICE", "STINGRAY_TTS_VIBEVOICE_AUX"),
+            ["supertonic"] = ("STINGRAY_TTS_SUPERTONIC", "STINGRAY_TTS_SUPERTONIC_AUX"),
+            ["zonos"] = ("STINGRAY_TTS_ZONOS", "STINGRAY_TTS_ZONOS_AUX"),
             ["qwentts"] = ("STINGRAY_TTS_QWENTTS", "STINGRAY_TTS_QWENTTS_AUX"),
         };
 

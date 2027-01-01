@@ -19,6 +19,8 @@ public enum DensePrecision
     Q8,
     /// <summary>About half a byte per value; only for a matrix that its file has in this form (<see cref="DenseMatrix.FromFile"/>).</summary>
     Q4K,
+    /// <summary>As <see cref="Q4K"/>, in the simpler format Q4_0.</summary>
+    Q4Zero,
 }
 
 /// <summary>
@@ -50,7 +52,8 @@ public sealed class DenseMatrix
     private DenseMatrix(int outDim, int inDim, DensePrecision precision, GgufModel file, GgufTensorInfo place) : this(outDim, inDim, precision, null, null, place.DType) =>
         (_file, _place) = (file, place);
 
-    private ReadOnlySpan<byte> Stored => _file is null ? _blocks : _file.GetTensorData(_place);
+    /// <summary>The bytes of a matrix that is not float32, its rows one after the other.</summary>
+    internal ReadOnlySpan<byte> Stored => _file is null ? _blocks : _file.GetTensorData(_place);
 
     /// <summary>Stores <paramref name="data"/> as asked. Q8 needs InDim a multiple of 32 and <see cref="DensePrecision.NativeBf16"/> needs values that fit it exactly; otherwise float32.</summary>
     public static DenseMatrix Create(float[] data, int outDim, int inDim, DensePrecision precision)
@@ -62,7 +65,7 @@ public sealed class DenseMatrix
             DensePrecision.Q8 when inDim % 32 == 0 => new DenseMatrix(outDim, inDim, precision, null, Q8_0WeightQuantizer.Quantize(data, outDim, inDim), DType.Q8_0),
             DensePrecision.F16 when F16CNative.IsAvailable => new DenseMatrix(outDim, inDim, precision, null, ToF16(data), DType.Float16),
             DensePrecision.NativeBf16 when Array.TrueForAll(data, value => (BitConverter.SingleToUInt32Bits(value) & 0xFFFF) == 0) => new DenseMatrix(outDim, inDim, precision, null, ToBf16(data), DType.BFloat16),
-            DensePrecision.Q4K => throw new NotSupportedException("A DenseMatrix takes Q4_K from a file only."),
+            DensePrecision.Q4K or DensePrecision.Q4Zero => throw new NotSupportedException("A DenseMatrix takes 4-bit weights from a file only."),
             _ => new DenseMatrix(outDim, inDim, DensePrecision.Float32, data),
         };
     }
@@ -106,21 +109,22 @@ public sealed class DenseMatrix
         return new DenseMatrix(outDim, inDim, precision, null, blocks, type);
     }
 
-    /// <summary>A matrix of a GGUF file, which must stay open. Q8_0 and Q4_K are read where they are, without a copy; other formats become floats, or bfloat16 if that is what they are.</summary>
-    public static DenseMatrix FromFile(GgufModel file, string name, int outDim, int inDim)
+    /// <summary>A matrix of a GGUF file, which must stay open. Q8_0, Q4_K and Q4_0 are read where they are, without a copy; other formats are stored as <paramref name="otherwise"/>.</summary>
+    public static DenseMatrix FromFile(GgufModel file, string name, int outDim, int inDim, DensePrecision otherwise = DensePrecision.NativeBf16)
     {
         ArgumentNullException.ThrowIfNull(file);
-        return FromFile(file, file.FindTensor(name) ?? throw new InvalidDataException($"The file has no tensor '{name}'."), outDim, inDim);
+        return FromFile(file, file.FindTensor(name) ?? throw new InvalidDataException($"The file has no tensor '{name}'."), outDim, inDim, otherwise);
     }
 
-    /// <inheritdoc cref="FromFile(GgufModel, string, int, int)"/>
-    public static DenseMatrix FromFile(GgufModel file, GgufTensorInfo place, int outDim, int inDim)
+    /// <inheritdoc cref="FromFile(GgufModel, string, int, int, DensePrecision)"/>
+    public static DenseMatrix FromFile(GgufModel file, GgufTensorInfo place, int outDim, int inDim, DensePrecision otherwise = DensePrecision.NativeBf16)
     {
         if (place.ElementCount != (long)outDim * inDim) throw new InvalidDataException($"Tensor '{place.Name}' has {place.ElementCount} values instead of {outDim} x {inDim}.");
         if (AsStored(place.DType, inDim) is { } precision) return new DenseMatrix(outDim, inDim, precision, file, place);
+        if (place.DType == DType.Float16 && otherwise == DensePrecision.F16 && F16CNative.IsAvailable) return new DenseMatrix(outDim, inDim, otherwise, file, place);
         var data = new float[place.ElementCount];
         Dequantize.ToFloat32(file.GetTensorData(place), data, place.DType, place.ElementCount);
-        return Create(data, outDim, inDim, DensePrecision.NativeBf16);
+        return Create(data, outDim, inDim, otherwise);
     }
 
     /// <summary>The precision of a stored format that is used as it is, or null.</summary>
@@ -128,19 +132,30 @@ public sealed class DenseMatrix
     {
         DType.Q8_0 when inDim % 32 == 0 => DensePrecision.Q8,
         DType.Q4_K when inDim % 256 == 0 => DensePrecision.Q4K,
+        DType.Q4_0 when inDim % 32 == 0 => DensePrecision.Q4Zero,
         _ => null,
     };
 
     /// <summary>One row as floats, such as the embedding of one token.</summary>
     public float[] Row(int row)
     {
+        var values = new float[InDim];
+        Row(row, values);
+        return values;
+    }
+
+    /// <summary>As <see cref="Row(int)"/>, into memory of the caller's.</summary>
+    public void Row(int row, Span<float> values)
+    {
         ArgumentOutOfRangeException.ThrowIfNegative(row);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, OutDim);
-        if (_f32 is not null) return _f32.AsSpan(row * InDim, InDim).ToArray();
+        if (_f32 is not null)
+        {
+            _f32.AsSpan(row * InDim, InDim).CopyTo(values);
+            return;
+        }
         int size = (int)DTypeInfo.ByteSize(InDim, _type);
-        var values = new float[InDim];
         Dequantize.ToFloat32(Stored.Slice(row * size, size), values, _type, InDim);
-        return values;
     }
 
     /// <summary>y = W x. Every float32 output is one managed dot product, so the result does not depend on the thread count.</summary>

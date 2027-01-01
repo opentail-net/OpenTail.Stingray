@@ -19,7 +19,7 @@ public static class AudioCppEmbeddedFiles
     private const string OffsetsKey = "audiocpp.embedded_files.offsets";
     private const string DataKey = "audiocpp.embedded_files.data";
 
-    private static readonly ConditionalWeakTable<GgufModel, Dictionary<string, byte[]>> Cache = new();
+    private static readonly ConditionalWeakTable<GgufModel, Files> Cache = new();
 
     /// <summary>
     /// Reads and decodes all embedded files in the GGUF model metadata into a name-to-bytes dictionary.
@@ -27,6 +27,7 @@ public static class AudioCppEmbeddedFiles
     /// Throws <see cref="InvalidDataException"/> if the embedded files metadata is corrupt or malformed.
     /// The result is cached per <see cref="GgufModel"/> instance and its arrays are shared by every
     /// caller (here and via <see cref="TryGet"/>/<see cref="Get"/>): treat them as read-only.
+    /// Each file is copied out when it is first asked for: some checkpoints hold 60 MB of sample recordings that nobody reads.
     /// </summary>
     public static IReadOnlyDictionary<string, byte[]> ReadAll(GgufModel model)
     {
@@ -66,7 +67,30 @@ public static class AudioCppEmbeddedFiles
         throw new FileNotFoundException($"audiocpp embedded file '{name}' not found in GGUF metadata.");
     }
 
-    private static Dictionary<string, byte[]> ParseEmbeddedFiles(GgufModel model)
+    private sealed class Files(byte[] data, Dictionary<string, (int Start, int Length)> places) : IReadOnlyDictionary<string, byte[]>
+    {
+        private readonly Dictionary<string, byte[]> _read = new(StringComparer.OrdinalIgnoreCase);
+
+        public int Count => places.Count;
+        public IEnumerable<string> Keys => places.Keys;
+        public IEnumerable<byte[]> Values => places.Keys.Select(name => this[name]);
+        public byte[] this[string name] => TryGetValue(name, out var bytes) ? bytes : throw new KeyNotFoundException($"No embedded file '{name}'.");
+        public bool ContainsKey(string name) => places.ContainsKey(name);
+
+        public bool TryGetValue(string name, [MaybeNullWhen(false)] out byte[] bytes)
+        {
+            bytes = null;
+            if (!places.TryGetValue(name, out var place)) return false;
+            lock (_read)
+                if (!_read.TryGetValue(name, out bytes)) _read[name] = bytes = data.AsSpan(place.Start, place.Length).ToArray();
+            return true;
+        }
+
+        public IEnumerator<KeyValuePair<string, byte[]>> GetEnumerator() => places.Keys.Select(name => KeyValuePair.Create(name, this[name])).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static Files ParseEmbeddedFiles(GgufModel model)
     {
         bool hasNames = model.Metadata.TryGetValue(NamesKey, out var namesObj);
         bool hasOffsets = model.Metadata.TryGetValue(OffsetsKey, out var offsetsObj);
@@ -75,7 +99,7 @@ public static class AudioCppEmbeddedFiles
         // If the model contains none of the embedded files keys, treat as empty (not corrupt).
         if (!hasNames && !hasOffsets && !hasData)
         {
-            return new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            return new Files([], []);
         }
 
         if (!hasNames || namesObj is not object[] names)
@@ -109,7 +133,7 @@ public static class AudioCppEmbeddedFiles
             prevOffset = off;
         }
 
-        var dict = new Dictionary<string, byte[]>(names.Length, StringComparer.OrdinalIgnoreCase);
+        var places = new Dictionary<string, (int, int)>(names.Length, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < names.Length; i++)
         {
             string entryName = names[i]?.ToString() ?? throw new InvalidDataException($"audiocpp.embedded_files name at index {i} is null.");
@@ -117,9 +141,9 @@ public static class AudioCppEmbeddedFiles
             long end = i + 1 < offsets.Length ? Convert.ToInt64(offsets[i + 1]) : dataBytes.Length;
             if (start > end || end > dataBytes.Length)
                 throw new InvalidDataException($"audiocpp.embedded_files range for '{entryName}' [{start}..{end}] is invalid for buffer of size {dataBytes.Length}.");
-            dict[entryName] = dataBytes[(int)start..(int)end];
+            places[entryName] = ((int)start, (int)(end - start));
         }
 
-        return dict;
+        return new Files(dataBytes, places);
     }
 }

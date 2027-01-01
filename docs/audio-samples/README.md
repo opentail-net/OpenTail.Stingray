@@ -37,6 +37,8 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."**. Tim
 | Engine | Audio | Time (RTF) |
 |---|---|---|
 | Chatterbox, the original (2027-01-01, built-in voice, seed 1) | [chatterbox-original-sample.wav](chatterbox-original-sample.wav) | 2.60s in 8.7s (3.4x; about 2x for longer texts) |
+| Supertonic 3 (2027-01-01, F1, seed 1) | [tts-supertonic-3.mp3](tts-supertonic-3.mp3) | 7.86s in 0.6s (0.08x) |
+| ZONOS3 Mini (2027-01-01, Savannah, seed 1) | [tts-zonos3-mini.mp3](tts-zonos3-mini.mp3) | 5.93s in 1.1s (0.18x) |
 | Chatterbox-Turbo (2027-01-01, seed 1) | [chatterbox-sample.wav](chatterbox-sample.wav) | 3.12s in 3.3s (1.05x) |
 | Piper VITS (Lessac) | [piper-lessac-sample.wav](piper-lessac-sample.wav) | 2.39s in 1.2s (0.49x) |
 | MMS-TTS | [mms-eng-sample.wav](mms-eng-sample.wav), [tts-mms.wav](tts-mms.wav) | 3.65s in 2.1s (0.58x) |

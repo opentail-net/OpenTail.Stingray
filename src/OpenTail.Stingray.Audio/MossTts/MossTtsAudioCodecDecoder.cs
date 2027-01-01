@@ -93,9 +93,12 @@ public static class MossTtsAudioCodecDecoder
         int n = input.Length / stage.InputDim, dim = stage.DModel, headDim = dim / stage.NumHeads;
         float[] x = CodecTransformerKernels.Linear(input, stage.InputProjWeight, n, stage.InputDim, dim);
         var rope = new CodecTransformerKernels.Rope(n, headDim, MossTtsAudioCodecDecoderWeights.RopeBase, interleaved: true);
+        var room = new CodecTransformerKernels.Room(n * dim, n * Math.Max(3 * dim, stage.Layers.Max(w => w.Fc1Weight.Length / dim)));
         foreach (var w in stage.Layers)
-            CodecTransformerKernels.GeluLayer(x, n, new(w.Norm1Weight, w.Norm1Bias, w.InProjWeight, w.OutProjWeight, w.LayerScale1, w.Norm2Weight, w.Norm2Bias, w.Fc1Weight, w.Fc2Weight, w.LayerScale2),
-                stage.NumHeads, headDim, stage.Context, MossTtsAudioCodecDecoderWeights.LayerNormEps, rope);
+            CodecTransformerKernels.GeluLayer(x, n, new(w.Norm1Weight, w.Norm1Bias, Matrix(w.InProjWeight, 3 * dim, dim), Matrix(w.OutProjWeight, dim, dim), w.LayerScale1, w.Norm2Weight, w.Norm2Bias,
+                Matrix(w.Fc1Weight, w.Fc1Weight.Length / dim, dim), Matrix(w.Fc2Weight, dim, w.Fc2Weight.Length / dim), w.LayerScale2), stage.NumHeads, headDim, stage.Context, MossTtsAudioCodecDecoderWeights.LayerNormEps, rope, room);
         return stage.OutputProjWeight is { } proj ? CodecTransformerKernels.Linear(x, proj, n, dim, stage.OutputDim) : x;
+
+        static DenseMatrix Matrix(float[] values, int outDim, int inDim) => DenseMatrix.Create(values, outDim, inDim, DensePrecision.Float32);
     }
 }

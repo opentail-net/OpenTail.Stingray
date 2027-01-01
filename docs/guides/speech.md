@@ -12,13 +12,15 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 
 `-e` picks the engine. The available ones are `kokoro` (default), `piper`, `f5tts`, `chatterbox`,
 `melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms`, `xtts`, `omnivoice`, `bark`,
-`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs` and `vibevoice`.
+`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs`, `vibevoice`, `zonos` and `supertonic`.
 
 | Pick | When | Speed on the reference CPU (shorter is faster) |
 |---|---|---|
 | **Piper** | You want it fast and light | Faster than real time (about 0.4x of the audio length) |
 | **Kokoro** | Good quality, many voices | About 0.55x |
 | **MOSS-TTS-Nano** | Small (193 MB) and fast, and it can **clone a voice** from a short sample | About 0.2x; more when it copies a sample |
+| **Supertonic 3** | The quickest at 44.1 kHz: ten ready voices (`-v F1` to `F5`, `M1` to `M5`) from one file of 0.45 GB | About 0.1x |
+| **ZONOS3 Mini** | Natural speech at 44.1 kHz with ten English voices (`-v willow`), a voice it makes up (`-v random`), or a **clone of a voice** from a clip, no transcript needed | About 0.2x |
 | **NeuTTS 2E** | Nine English speakers with moods (`-v "paul happy"`) | About 0.8x |
 | **Chatterbox** (the original) | **Clone a voice** from about ten seconds, no transcript needed. English, and 22 other languages with `--language de` and the like | About 2x for a few sentences, 3x for a short one |
 | **Chatterbox-Turbo** | More expressive, English, its own voice | About 1x |

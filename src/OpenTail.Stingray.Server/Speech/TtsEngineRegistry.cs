@@ -22,6 +22,8 @@ using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
 using OpenTail.Stingray.Audio.Xtts;
 using OpenTail.Stingray.Audio.Phonon;
+using OpenTail.Stingray.Audio.Zonos;
+using OpenTail.Stingray.Audio.Supertonic;
 using OpenTail.Stingray.Core.Catalog;
 
 namespace OpenTail.Stingray.Server.Speech;
@@ -97,6 +99,11 @@ public static class TtsEngineCatalog
         "vibevoice" => new(true, false, true, true, false,
             "English and Chinese. Says a conversation of up to four speakers in one go: 'Speaker 1: Hello.' on a line, 'Speaker 2: Hi!' on the next. 'voice' names the built-in voice of the " +
             "first speaker, or is 'random' for voices that the model makes up; or the first speaker copies the voice of a reference clip; the transcript is not needed."),
+        "zonos" => new(true, false, true, true, false,
+            "English and 42 more languages, 44.1 kHz. 'voice' names a ready voice kept under voices/ beside the model (savannah by default; also cillian, imogen, jett, morgana, rupert, sakura, " +
+            "thaddeus, willow and wyatt), or is 'random' for one that the model makes up; or it copies the voice of a reference clip; the transcript is not needed."),
+        "supertonic" => new(true, true, true, false, false,
+            "31 languages ('language' names one, such as de or pt; English by default), 44.1 kHz. 'voice' is F1 to F5 or M1 to M5 (F1 by default). It does not copy voices.", Language: true),
         "qwentts" => new(true, false, true, false, true,
             "Speaker presets are read from CustomVoice checkpoints; VoiceDesign checkpoints accept free-text instructions. Base checkpoints accept neither option."),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine."),
@@ -138,6 +145,8 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "moss" => MossTtsPipeline.Load(modelPath),
         "higgs" => HiggsPipeline.Load(modelPath),
         "vibevoice" => VibeVoicePipeline.Load(modelPath),
+        "zonos" => ZonosPipeline.Load(modelPath),
+        "supertonic" => SupertonicPipeline.Load(modelPath),
         _ => throw new ArgumentOutOfRangeException(nameof(engine), engine, "Not a speech engine the server loads from a path."),
     };
 }

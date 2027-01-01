@@ -21,6 +21,8 @@ using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
 using OpenTail.Stingray.Audio.Xtts;
 using OpenTail.Stingray.Audio.Phonon;
+using OpenTail.Stingray.Audio.Zonos;
+using OpenTail.Stingray.Audio.Supertonic;
 
 namespace OpenTail.Stingray.Cli;
 
@@ -33,11 +35,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice.")]
+        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random.")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice and voxcpm2 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -57,7 +59,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? VoicesDir { get; init; }
 
         [CommandOption("--ref-audio <PATH>")]
-        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, cosyvoice, xtts, and the original chatterbox).")]
+        [Description("A clip (.wav) of the voice to copy (f5tts, voxcpm2, moss, higgs, vibevoice, zonos, cosyvoice, xtts, and the original chatterbox).")]
         public string? ReferenceAudioPath { get; init; }
 
         [CommandOption("--ref-text <TEXT>")]
@@ -93,11 +95,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? TokenizerPath { get; init; }
 
         [CommandOption("--nfe <NFE>")]
-        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, and of vibevoice, default 10.")]
+        [Description("Steps of the f5tts engine: 5, 6, 7, 10, 12 or 16 use its short schedules, more steps take longer. Default: 16. Also the steps of voxcpm2, default 10, of vibevoice, default 10, and of supertonic, default 8.")]
         public int? Nfe { get; init; }
 
         [CommandOption("--seed <N>")]
-        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
+        [Description("RNG seed for engines that sample (fishspeech, parler, qwentts, xtts, mms, cosyvoice, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, piper, melo, chatterbox, orpheus, f5tts) so two runs are comparable. Default: each engine's own default (fishspeech, xtts, mms, piper, melo and chatterbox are random). Other engines ignore it.")]
         public int? Seed { get; init; }
 
         [CommandOption("--temperature <VALUE>")]
@@ -179,6 +181,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         ["models/higgs-audio-v3-tts-4b-q8_0.gguf", "models/higgs_audio_tts/Higgs-Audio-v3-TTS-4B-GGUF/higgs-audio-v3-tts-4b-q8_0.gguf"]);
     private static readonly ModelSearch VibeVoiceSearch = new("VibeVoice", "the packed VibeVoice .gguf checkpoint", "models/vibevoice-1.5b-q8_0.gguf",
         ["models/vibevoice-1.5b-q8_0.gguf", "models/vibevoice-tts/VibeVoice-1.5B-GGUF/vibevoice-1.5b-q8_0.gguf"]);
+    private static readonly ModelSearch ZonosSearch = new("ZONOS3 Mini", "the folder of ZONOS3 Mini's .gguf files", "models/zonos3-mini/gguf",
+        ["models/zonos3-mini/gguf", "models/zonos3-mini"], DirMarker: "backbone-ptq.gguf",
+        Extra: "The folder must contain backbone-ptq.gguf and zac-keep2.gguf; spk-encoder.gguf is for copying a voice, and voices/ holds the ready ones.");
+    private static readonly ModelSearch SupertonicSearch = new("Supertonic 3", "the packed Supertonic .gguf checkpoint", "models/supertonic-3-orig.gguf",
+        ["models/supertonic-3-orig.gguf", "models/supertonic-3/supertonic-3-orig.gguf"]);
     private static readonly ModelSearch MmsTtsSearch = new("MMS-TTS", "an MMS-TTS checkpoint directory", "models/mms-tts-eng",
         ["models/mms-tts-eng"], DirMarker: "model.safetensors",
         Extra: "The directory must contain config.json/vocab.json/model.safetensors (from huggingface.co/facebook/mms-tts-<lang>).");
@@ -286,6 +293,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "moss" => MossTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MossSearch)),
                 "higgs" => HiggsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(HiggsSearch)),
                 "vibevoice" => VibeVoicePipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(VibeVoiceSearch)),
+                "zonos" => ZonosPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(ZonosSearch)),
+                "supertonic" => SupertonicPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(SupertonicSearch)),
                 _ => throw new ArgumentException($"Unknown TTS engine: '{s.Engine}'. Supported: {TtsEngines.Names}.")
             };
         }

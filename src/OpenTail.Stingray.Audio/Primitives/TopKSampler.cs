@@ -6,6 +6,20 @@ internal static class TopKSampler
     /// <summary>Samples an index with temperature and optional top-k (the likeliest first), as torch's multinomial over the kept logits.</summary>
     internal static int Sample(ReadOnlySpan<float> logits, float temperature, int topK, Random rng)
     {
+        var (candidates, chances) = Likeliest(logits, temperature, topK);
+        double r = rng.NextDouble();
+        double acc = 0;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            acc += chances[i];
+            if (r < acc) return candidates[i];
+        }
+        return candidates[^1];
+    }
+
+    /// <summary>The <paramref name="topK"/> likeliest indices, the likeliest first, and their chances, which add up to 1. With 0 all of them, in their own order.</summary>
+    internal static (int[] Indices, double[] Chances) Likeliest(ReadOnlySpan<float> logits, float temperature, int topK)
+    {
         int[] candidates;
         if (topK > 0 && topK < logits.Length)
         {
@@ -33,13 +47,7 @@ internal static class TopKSampler
             weights[i] = Math.Exp(logits[candidates[i]] / temperature - max);
             total += weights[i];
         }
-        double r = rng.NextDouble() * total;
-        double acc = 0;
-        for (int i = 0; i < candidates.Length; i++)
-        {
-            acc += weights[i];
-            if (r < acc) return candidates[i];
-        }
-        return candidates[^1];
+        for (int i = 0; i < weights.Length; i++) weights[i] /= total;
+        return (candidates, weights);
     }
 }

@@ -67,15 +67,15 @@ public sealed class BarkVoicePreset
     {
         var (semanticShape, semantic) = member("semantic_prompt", SemanticMax);
         if (semanticShape.Length != 1 || semantic.Length == 0)
-            throw new ArgumentException($"Bark preset '{npzPath}': semantic_prompt must be a non-empty 1-D array (shape {FormatShape(semanticShape)}).");
+            throw new ArgumentException($"Bark preset '{npzPath}': semantic_prompt must be a non-empty 1-D array (shape {NumpyFile.FormatShape(semanticShape)}).");
 
         var (coarseShape, coarse) = member("coarse_prompt", CodeMax);
         if (coarseShape.Length != 2 || coarseShape[0] != CoarseRows)
-            throw new ArgumentException($"Bark preset '{npzPath}': coarse_prompt must be [2, n] (shape {FormatShape(coarseShape)}).");
+            throw new ArgumentException($"Bark preset '{npzPath}': coarse_prompt must be [2, n] (shape {NumpyFile.FormatShape(coarseShape)}).");
 
         var (fineShape, fine) = member("fine_prompt", CodeMax);
         if (fineShape.Length != 2 || fineShape[0] != FineRows)
-            throw new ArgumentException($"Bark preset '{npzPath}': fine_prompt must be [8, n] (shape {FormatShape(fineShape)}).");
+            throw new ArgumentException($"Bark preset '{npzPath}': fine_prompt must be [8, n] (shape {NumpyFile.FormatShape(fineShape)}).");
 
         return new BarkVoicePreset(semantic, Rows(coarse, CoarseRows, coarseShape[1]), Rows(fine, FineRows, fineShape[1]));
     }
@@ -148,52 +148,17 @@ public sealed class BarkVoicePreset
     /// <summary>Parses one .npy array of int64 or int32 (little endian, C order). Every value must lie in <paramref name="min"/>..<paramref name="max"/>.</summary>
     internal static (int[] Shape, int[] Values) ParseNpy(ReadOnlySpan<byte> npy, string name, int min, int max)
     {
-        ReadOnlySpan<byte> magic = [0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y'];
-        if (npy.Length < 12 || !npy[..6].SequenceEqual(magic))
-            throw new InvalidDataException($"'{name}.npy' is not a NumPy array (bad magic).");
-
-        int headerStart, headerLength;
-        switch (npy[6])
-        {
-            case 1:
-                headerLength = BinaryPrimitives.ReadUInt16LittleEndian(npy.Slice(8));
-                headerStart = 10;
-                break;
-            case 2:
-            case 3:
-                uint length = BinaryPrimitives.ReadUInt32LittleEndian(npy.Slice(8));
-                if (length > npy.Length) throw new InvalidDataException($"'{name}.npy': header length {length} runs past the member.");
-                headerLength = (int)length;
-                headerStart = 12;
-                break;
-            default:
-                throw new InvalidDataException($"'{name}.npy': unsupported .npy version {npy[6]}.{npy[7]}.");
-        }
-        if ((long)headerStart + headerLength > npy.Length)
-            throw new InvalidDataException($"'{name}.npy': header runs past the member.");
-        string header = Encoding.Latin1.GetString(npy.Slice(headerStart, headerLength));
-        int dataStart = headerStart + headerLength;
-
-        string descr = HeaderField(header, "'descr': '", "'", name);
+        var (descr, fortran, shape, dataStart) = NumpyFile.ReadHeader(npy, name);
         int elementSize = descr switch
         {
             "<i8" => 8,
             "<i4" => 4,
             _ => throw new InvalidDataException($"'{name}.npy': dtype '{descr}' is not int64 ('<i8') or int32 ('<i4')."),
         };
-        // suno's coarse_prompt is stored Fortran-ordered (column major); np.load returns the logical array, so reorder to C order.
-        bool fortran = HeaderField(header, "'fortran_order': ", ",", name) switch
-        {
-            "True" => true,
-            "False" => false,
-            var other => throw new InvalidDataException($"'{name}.npy': fortran_order '{other}' is not True or False."),
-        };
-
-        int[] shape = ParseShape(HeaderField(header, "'shape': (", ")", name), name);
         long count = 1;
         foreach (int d in shape) count *= d;
         if (shape.Length == 0 || count * elementSize > npy.Length - dataStart)
-            throw new InvalidDataException($"'{name}.npy': shape {FormatShape(shape)} does not match the member's data.");
+            throw new InvalidDataException($"'{name}.npy': shape {NumpyFile.FormatShape(shape)} does not match the member's data.");
 
         var values = new int[count];
         ReadOnlySpan<byte> data = npy.Slice(dataStart, (int)count * elementSize);
@@ -234,34 +199,10 @@ public sealed class BarkVoicePreset
         return result;
     }
 
-    private static string HeaderField(string header, string key, string end, string name)
-    {
-        int start = header.IndexOf(key, StringComparison.Ordinal);
-        if (start < 0) throw new InvalidDataException($"'{name}.npy': header has no {key.Trim()} field.");
-        start += key.Length;
-        int stop = header.IndexOf(end, start, StringComparison.Ordinal);
-        if (stop < 0) throw new InvalidDataException($"'{name}.npy': header field {key.Trim()} is not terminated.");
-        return header[start..stop].Trim();
-    }
-
-    private static int[] ParseShape(string text, string name)
-    {
-        var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var shape = new int[parts.Length];
-        for (int i = 0; i < parts.Length; i++)
-        {
-            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out shape[i]) || shape[i] < 0)
-                throw new InvalidDataException($"'{name}.npy': shape entry '{parts[i]}' is not a size.");
-        }
-        return shape;
-    }
-
     private static int[][] Rows(int[] flat, int rows, int columns)
     {
         var result = new int[rows][];
         for (int r = 0; r < rows; r++) result[r] = flat.AsSpan(r * columns, columns).ToArray();
         return result;
     }
-
-    private static string FormatShape(int[] shape) => "(" + string.Join(", ", shape) + ")";
 }
