@@ -130,8 +130,7 @@ public sealed unsafe partial class ForwardPass
 
     /// <summary>
     /// Exact, token-at-a-time external-cache admission. Used for individually ineligible
-    /// requests and for the whole packed group when one member is an all-control structural
-    /// probe: packing must not make an ordinary neighbour's numerical route timing-dependent.
+    /// requests, and for prompts that are only control tokens.
     /// </summary>
     private ReadOnlySpan<float> PrefillWithCacheSequential(
         IReadOnlyList<int> tokens, PagedKvCache cache, int startPos)
@@ -179,10 +178,10 @@ public sealed unsafe partial class ForwardPass
     }
 
     /// <summary>
-    /// Whether the two trunks that several requests share (<see cref="BatchForward"/>, <see cref="PrefillPackedMulti"/>) compute this model. They are
-    /// the plain Llama layer: RMS norm before each block, one rotation, a gated feed-forward, two additions. A model with anything else is read and
-    /// answered one request at a time within the batch, by the trunks that know every branch. Until 2027-01-01 it went through the shared ones too,
-    /// which gave wrong words without an error. A new branch in <see cref="RunTrunk"/> needs a line here.
+    /// Whether the trunk that several requests share (<see cref="BatchForward"/>) computes this model. It is the plain Llama layer: RMS norm before
+    /// each block, one rotation, a gated feed-forward, two additions. A model with anything else is answered one request at a time within the batch,
+    /// by the trunk that knows every branch. Until 2027-01-01 it went through the shared one too, which gave wrong words without an error. A new
+    /// branch in <see cref="RunTrunk"/> needs a line here.
     /// </summary>
     private bool SharedTrunkFits => _sharedTrunkFits ??=
         _hp is { EmbeddingScale: 1f, ResidualScale: 1f, LogitScale: 1f, FinalLogitSoftcap: <= 0f, AttnTempScale: 0f, AttentionChunkSize: <= 0 }
@@ -421,243 +420,30 @@ public sealed unsafe partial class ForwardPass
     }
 
     /// <summary>
-    /// Packed multi-sequence prefill (issue #183 Gap 2): processes one chunk of prompt
-    /// tokens from each of S sequences in a single forward pass. All chunks are
-    /// concatenated into one packed batch so every GEMM amortizes weight reads across
-    /// the combined token count — the multi-prompt analogue of what
-    /// <see cref="BatchForwardMulti"/> does for decode. Attention stays per-token
-    /// against each sequence's own cache (varlen / cu_seqlens-style: no cross-sequence
-    /// attention, no padding).
-    ///
-    /// SnapKV eviction is never applied here — chunked admission feeds this with
-    /// startPos &gt; 0 segments where SnapKV scoring doesn't run; callers that want
-    /// SnapKV must use whole-prompt <see cref="PrefillWithCache"/> instead (the engine
-    /// gates on <see cref="SnapKvEnabled"/>).
+    /// Reads one piece of prompt for each of several sequences, one sequence after another, each against its own cache. On the processor one pass over
+    /// all of them has no advantage: it took as long with SmolLM2 1.7B, and 17 to 29% longer with Qwen3 0.6B from 128 tokens up (2027-01-01, five
+    /// rounds each), so the trunk this had of its own is gone. What a sequence gets does not depend on who else is being read.
     /// </summary>
     /// <param name="chunks">Per-sequence token chunk (each non-empty).</param>
     /// <param name="startPos">Per-sequence cache position at which its chunk begins.</param>
     /// <param name="caches">Per-sequence KV cache.</param>
-    /// <param name="wantLogits">
-    /// Per-sequence: compute logits for the chunk's last token (true for a sequence's
-    /// final chunk; intermediate chunks skip the vocab projection).
-    /// </param>
+    /// <param name="wantLogits">Per-sequence: whether the logits of the chunk's last token are wanted (a sequence's final chunk).</param>
     /// <returns>Per-sequence logits array, null where <paramref name="wantLogits"/> was false.</returns>
     public float[]?[] PrefillPackedMulti(
         ReadOnlyMemory<int>[] chunks, int[] startPos, PagedKvCache[] caches, bool[] wantLogits)
     {
-        if (_tqKvCache != null)
-            throw new NotSupportedException("PrefillPackedMulti is not supported when TurboQuant KV cache is enabled.");
         if (_hp.IsMoE)
             throw new NotSupportedException("PrefillPackedMulti is not supported for MoE models.");
-        if (_layerHeadDim is not null)
-            throw new NotSupportedException(
-                "gemma4 per-layer head_dim not yet supported on PrefillPackedMulti.");
-
         int S = chunks.Length;
-        if (S == 0) return Array.Empty<float[]?>();
         if (startPos.Length != S || caches.Length != S || wantLogits.Length != S)
             throw new ArgumentException("chunks/startPos/caches/wantLogits lengths must match.");
-
-        // Packed admission is normally the highest-throughput prefill route. It must not,
-        // however, reintroduce Q8 activation quantisation for an all-control structural probe
-        // which Prefill and PrefillWithCache deliberately keep on the F32 route. Such prompts
-        // are rare and short; falling back for the whole affected packed batch avoids silently
-        // changing numerical behaviour based solely on whether another request arrived nearby.
+        var result = new float[]?[S];
         for (int s = 0; s < S; s++)
         {
-            if (!IsAllControlTokenPrompt(chunks[s].Span) && !IsSingleDistinctTokenPrompt(chunks[s].Span)) continue;
-            var fallback = new float[]?[S];
-            for (int i = 0; i < S; i++)
-            {
-                ReadOnlySpan<float> logits = PrefillWithCacheSequential(
-                    chunks[i].ToArray(), caches[i], startPos[i]);
-                if (wantLogits[i]) fallback[i] = logits.ToArray();
-            }
-            return fallback;
+            ReadOnlySpan<float> logits = PrefillWithCache(chunks[s].ToArray(), caches[s], startPos[s]);
+            if (wantLogits[s]) result[s] = logits.ToArray();
         }
-
-        if (!SharedTrunkFits)
-        {
-            var each = new float[]?[S];
-            for (int s = 0; s < S; s++)
-            {
-                ReadOnlySpan<float> logits = PrefillWithCache(chunks[s].ToArray(), caches[s], startPos[s]);
-                if (wantLogits[s]) each[s] = logits.ToArray();
-            }
-            return each;
-        }
-
-        // Packed offsets: sequence s owns packed rows [off[s], off[s+1]).
-        var off = new int[S + 1];
-        for (int s = 0; s < S; s++)
-        {
-            if (chunks[s].IsEmpty)
-                throw new ArgumentException($"Chunk for sequence {s} is empty.", nameof(chunks));
-            off[s + 1] = off[s] + chunks[s].Length;
-        }
-        int N = off[S];
-
-        int qDim = _numHeads * _headDim;
-        int kvDim = _numKvHeads * _headDim;
-        var batchHidden = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _embDim * sizeof(float)));
-        var batchResidual = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _embDim * sizeof(float)));
-        try
-        {
-            for (int s = 0; s < S; s++)
-            {
-                var span = chunks[s].Span;
-                for (int i = 0; i < span.Length; i++)
-                    EmbedTokenInto(span[i], batchHidden + (long)(off[s] + i) * _embDim, startPos[s] + i);
-            }
-
-            var batchNorm = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _embDim * sizeof(float)));
-            var batchQ = (float*)NativeMemory.AllocZeroed((nuint)((long)N * qDim * sizeof(float)));
-            var batchK = (float*)NativeMemory.AllocZeroed((nuint)((long)N * kvDim * sizeof(float)));
-            var batchV = (float*)NativeMemory.AllocZeroed((nuint)((long)N * kvDim * sizeof(float)));
-            var batchAttnOut = (float*)NativeMemory.AllocZeroed((nuint)((long)N * qDim * sizeof(float)));
-            var batchFfnGate = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _intermDim * sizeof(float)));
-            var batchFfnUp = (float*)NativeMemory.AllocZeroed((nuint)((long)N * _intermDim * sizeof(float)));
-            try
-            {
-                for (int layer = 0; layer < _hp.NumLayers; layer++)
-                {
-                    // Rewind each cache so this layer's appends land at startPos[s]
-                    // (Append advances the shared position counter every layer; same
-                    // per-layer soft reset PrefillCore does for its single cache).
-                    for (int s = 0; s < S; s++)
-                        caches[s].TruncateTo(startPos[s]);
-
-                    var normW = GetNormWeight(_attnNorm[layer]);
-                    for (int n = 0; n < N; n++)
-                    {
-                        Copy(batchResidual + (long)n * _embDim, batchHidden + (long)n * _embDim, _embDim);
-                        SimdKernels.RmsNorm(batchNorm + (long)n * _embDim,
-                            batchHidden + (long)n * _embDim, normW, _embDim, _hp.RmsNormEps);
-                    }
-
-                    // allowBlas: false throughout PrefillPackedMulti -- N here is the SUM of
-                    // multiple independent sessions' chunk lengths, not positions within one
-                    // prompt. Letting that combined size decide BLAS-vs-tiered kernel choice would
-                    // make a session's own numerics depend on how many OTHER, unrelated sessions
-                    // happened to be packed alongside it in the same call -- see allowBlas's doc on
-                    // SimdKernels.MatMulBatched and docs/031-concurrent-decode-batch-tier-divergence-bug.md.
-                    MatMulBatchedCached(batchQ, in _wq[layer], batchNorm, N, qDim, _embDim, allowBlas: false);
-                    MatMulBatchedCached(batchK, in _wk[layer], batchNorm, N, kvDim, _embDim, allowBlas: false);
-                    MatMulBatchedCached(batchV, in _wv[layer], batchNorm, N, kvDim, _embDim, allowBlas: false);
-
-                    if (_hasAttnBias)
-                    {
-                        for (int n = 0; n < N; n++)
-                        {
-                            SimdKernels.AddInPlace(batchQ + (long)n * qDim, _bq[layer], qDim);
-                            SimdKernels.AddInPlace(batchK + (long)n * kvDim, _bk[layer], kvDim);
-                            SimdKernels.AddInPlace(batchV + (long)n * kvDim, _bv[layer], kvDim);
-                        }
-                    }
-
-                    bool useRoPE = _hp.NoRopeLayerStep == 0
-                        || (layer + 1) % _hp.NoRopeLayerStep != 0;
-
-                    // Per-token: RoPE at the token's own absolute position, KV append
-                    // into the token's own cache, causal attention over that cache only.
-                    for (int s = 0; s < S; s++)
-                    {
-                        for (int i = 0; i < chunks[s].Length; i++)
-                        {
-                            int n = off[s] + i;
-                            int pos = startPos[s] + i;
-                            float* qn = batchQ + (long)n * qDim;
-                            float* kn = batchK + (long)n * kvDim;
-                            float* vn = batchV + (long)n * kvDim;
-
-                            RotateAndNormQk(qn, kn, layer, pos, useRoPE);
-
-                            caches[s].Append(layer,
-                                new ReadOnlySpan<float>(kn, kvDim),
-                                new ReadOnlySpan<float>(vn, kvDim));
-                            caches[s].IncrementPosition();
-
-                            Copy(_q, qn, qDim);
-                            Attention(caches[s], layer, pos);
-                            Copy(batchAttnOut + (long)n * qDim, _attnOut, qDim);
-                        }
-                    }
-
-                    MatMulBatchedCached(batchNorm, in _wo[layer], batchAttnOut, N, _embDim, qDim, allowBlas: false);
-                    if (_hasAttnOutputBias)
-                    {
-                        for (int n = 0; n < N; n++)
-                            SimdKernels.AddInPlace(batchNorm + (long)n * _embDim, _bo[layer], _embDim);
-                    }
-                    for (int n = 0; n < N; n++)
-                    {
-                        float* h = batchHidden + (long)n * _embDim;
-                        Copy(h, batchNorm + (long)n * _embDim, _embDim);
-                        SimdKernels.AddInPlace(h, batchResidual + (long)n * _embDim, _embDim);
-                    }
-
-                    var ffnNormW = GetNormWeight(_ffnNorm[layer]);
-                    for (int n = 0; n < N; n++)
-                    {
-                        Copy(batchResidual + (long)n * _embDim, batchHidden + (long)n * _embDim, _embDim);
-                        SimdKernels.RmsNorm(batchNorm + (long)n * _embDim,
-                            batchHidden + (long)n * _embDim, ffnNormW, _embDim, _hp.RmsNormEps);
-                    }
-                    MatMulBatchedCached(batchFfnGate, in _wGate[layer], batchNorm, N, _intermDim, _embDim, allowBlas: false);
-                    MatMulBatchedCached(batchFfnUp, in _wUp[layer], batchNorm, N, _intermDim, _embDim, allowBlas: false);
-                    for (int n = 0; n < N; n++)
-                    {
-                        float* g = batchFfnGate + (long)n * _intermDim, u = batchFfnUp + (long)n * _intermDim;
-                        if (_hp.FfnActivation == FfnActivation.GeluApprox)
-                            SimdKernels.GeluTanhMul(g, u, g, _intermDim);
-                        else
-                            SimdKernels.SiLuMul(g, u, _intermDim);
-                    }
-                    MatMulBatchedCached(batchNorm, in _wDown[layer], batchFfnGate, N, _embDim, _intermDim, allowBlas: false);
-                    for (int n = 0; n < N; n++)
-                    {
-                        float* h = batchHidden + (long)n * _embDim;
-                        Copy(h, batchNorm + (long)n * _embDim, _embDim);
-                        SimdKernels.AddInPlace(h, batchResidual + (long)n * _embDim, _embDim);
-                    }
-                }
-
-                // Leave every cache at its post-chunk length for subsequent decode/chunks.
-                for (int s = 0; s < S; s++)
-                    caches[s].TruncateTo(startPos[s] + chunks[s].Length);
-            }
-            finally
-            {
-                NativeMemory.Free(batchNorm);
-                NativeMemory.Free(batchQ);
-                NativeMemory.Free(batchK);
-                NativeMemory.Free(batchV);
-                NativeMemory.Free(batchAttnOut);
-                NativeMemory.Free(batchFfnGate);
-                NativeMemory.Free(batchFfnUp);
-            }
-
-            // Final norm + vocab projection only for sequences whose chunk completes
-            // their prompt — intermediate chunks never need logits.
-            var outNormW = GetNormWeight(_outputNorm);
-            var result = new float[]?[S];
-            for (int s = 0; s < S; s++)
-            {
-                if (!wantLogits[s]) continue;
-                float* lastHidden = batchHidden + (long)(off[s + 1] - 1) * _embDim;
-                SimdKernels.RmsNorm(lastHidden, lastHidden, outNormW, _embDim, _hp.RmsNormEps);
-                ProjectLogits(lastHidden);
-                var arr = new float[_hp.VocabSize];
-                new ReadOnlySpan<float>(_logits, _hp.VocabSize).CopyTo(arr);
-                result[s] = arr;
-            }
-            return result;
-        }
-        finally
-        {
-            NativeMemory.Free(batchHidden);
-            NativeMemory.Free(batchResidual);
-        }
+        return result;
     }
 
 
