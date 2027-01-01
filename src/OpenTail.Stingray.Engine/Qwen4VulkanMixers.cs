@@ -14,11 +14,12 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private readonly Lock _gate = new();
     private long _bytes;
     private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
-    private long _routedAllocations, _routedReloads, _routedUploadedBytes, _routedSetupTicks;
+    private long _routedAllocations, _routedReloads, _routedHits, _routedUploadedBytes, _routedSetupTicks;
+    private (nint Gate, nint Up, nint Down)? _routedKey;
     private RoutedWeights? _routedWeights;
-    internal (long Allocations, long Reloads, long UploadedBytes) RoutedUploadStats
+    internal (long Allocations, long Reloads, long UploadedBytes, long Hits) RoutedUploadStats
     {
-        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes); }
+        get { lock (_gate) return (_routedAllocations, _routedReloads, _routedUploadedBytes, _routedHits); }
     }
 
     private sealed class RoutedWeights(Qwen4VulkanProjection gate, Qwen4VulkanProjection up,
@@ -37,7 +38,16 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     {
         if (!reuseRoutedUploads)
             return (GetOrCreate(gate, cols, hidden), GetOrCreate(up, cols, hidden), GetOrCreate(down, hidden, cols));
+        // Model tensor storage is immutable for the lifetime of this cache.
+        var key = ((nint)gate.DataPtr, (nint)up.DataPtr, (nint)down.DataPtr);
+        if (_routedWeights is { } current && _routedKey == key
+            && current.Gate.CanReload(gate) && current.Up.CanReload(up) && current.Down.CanReload(down))
+        {
+            _routedHits++;
+            return (current.Gate, current.Up, current.Down);
+        }
         long started = ProfileEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        _routedKey = null;
         if (_routedWeights is { } slot && slot.Gate.CanReload(gate) && slot.Up.CanReload(up) && slot.Down.CanReload(down))
         {
             try { slot.Gate.Reload(gate); slot.Up.Reload(up); slot.Down.Reload(down); }
@@ -59,6 +69,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             _routedAllocations++;
         }
         _routedUploadedBytes += gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize;
+        _routedKey = key;
         if (ProfileEnabled) _routedSetupTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
         return (_routedWeights.Gate, _routedWeights.Up, _routedWeights.Down);
     }
@@ -78,7 +89,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         double ms = System.Diagnostics.Stopwatch.GetElapsedTime(0, _setupTicks).TotalMilliseconds;
         writer.WriteLine($"[q4e-vulkan-{profileName}] hits={_hits} misses={_misses} evictions={_evictions} " +
             $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
-            $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedUploadedBytes={_routedUploadedBytes} " +
+            $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedHits={_routedHits} routedUploadedBytes={_routedUploadedBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
             $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");

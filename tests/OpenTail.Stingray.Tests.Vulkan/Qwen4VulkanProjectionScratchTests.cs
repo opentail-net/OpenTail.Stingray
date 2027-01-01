@@ -71,6 +71,19 @@ public sealed class Qwen4VulkanProjectionScratchTests
                 routeWeights, input, reused, tokens, 2, cols, hidden));
             Assert.Equal(1, transient.RoutedUploadStats.Allocations);
             Assert.Equal(3, transient.RoutedUploadStats.Reloads);
+            // A subsequent chunk using the same expert should retain its uploaded weights.
+            int[] singleOrder = Enumerable.Range(0, tokens).ToArray();
+            float[] singleWeights = Enumerable.Repeat(1f, tokens).ToArray();
+            float[] single = new float[tokens * cols], repeated = new float[tokens * cols];
+            Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0], [0, tokens, tokens], singleOrder,
+                singleWeights, input, single, tokens, 1, cols, hidden));
+            for (int i = 0; i < 2; i++)
+                Assert.True(transient.TryRoutedBatch(gr, ur, dr, 0, [0], [0, tokens, tokens], singleOrder,
+                    singleWeights, input, repeated, tokens, 1, cols, hidden));
+            Match(single, repeated);
+            Assert.Equal(1, transient.RoutedUploadStats.Allocations);
+            Assert.Equal(4, transient.RoutedUploadStats.Reloads);
+            Assert.Equal(1, transient.RoutedUploadStats.Hits);
             for (int t = 0; t < tokens; t++)
             {
                 var x = input.AsSpan(t * cols, cols);
@@ -84,8 +97,8 @@ public sealed class Qwen4VulkanProjectionScratchTests
                 Match(expected, routed.AsSpan(t * cols, cols).ToArray());
             }
             Assert.Equal(1, mixers.SharedBatchCalls);
-            Assert.Equal(1, mixers.RoutedBatchCalls);
-            Assert.Equal((long)tokens * 9, mixers.BatchProjectedTokenRows);
+            Assert.Equal(2, mixers.RoutedBatchCalls);
+            Assert.Equal((long)tokens * 12, mixers.BatchProjectedTokenRows);
         }
     }
 
