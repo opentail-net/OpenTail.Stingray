@@ -32,8 +32,18 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## What the gaps show
 
-- **MOSS Nano: audio.cpp made it about 16 times faster** between its versions of 5 September (3.32 and 3.73) and 31 December 2026, and passed us. The words are right in all four of its clips. What it changed has not been looked at yet. Its other voices
+- **MOSS Nano: audio.cpp made it about 16 times faster** between its versions of 5 September (3.32 and 3.73) and 31 December 2026, and passed us. The words are right in all four of its clips. Its other voices
   moved by no more than about a fifth, up or down.
+  - *What it changed:* the old version kept nothing between frames and read the prompt and all speech so far again for each one; in the small network that writes the 16 codes of a frame it also began again for every code. The new one has a key/value cache in both
+    (`global_transformer.cpp`, `local_frame_decoder.cpp`). We have had both caches since September.
+  - *Where the time goes now*, for 40 frames (3.2 s of speech), processor, 8 threads:
+
+    | Stage | audio.cpp, September | audio.cpp, 31 December | Ours |
+    |---|---|---|---|
+    | The codes | 21.2 s for 63 frames | 0.57 and 0.59 s | about 0.99 s: prompt 0.15, large network 0.42, small network 0.42 |
+    | The sound | 0.26 s for 63 frames | 0.14 s | 0.41 to 0.44 s |
+  - *Why we are slower:* the file holds 8-bit weights and audio.cpp calculates with them; we unpack them to floats. That is about 340 MB to read for each frame in the large network and 570 MB in the small one, near what the memory can deliver in the 10.5 ms that each takes.
+  - **Next speed job:** [ ] both networks in the file's own 8 bits; [ ] find out why the sound takes three times as long; [ ] the position waves from a table (now computed anew for every layer, 12 to 19 µs each time, about 4%). Keep only what is measured faster with the same words.
 - **Bark Small.** Our own 8-bit mode (`STINGRAY_TTS_BARK_Q8=1`, off by default) takes 2.87 (34.5 s for 11.99 s, its second sentence missing) and 3.27 (16.8 s for 5.13 s), against 4.07 and 4.52 in full precision and CrispASR's 2.77.
   CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
@@ -50,6 +60,6 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
   (expression). VoxCPM2 and OmniVoice were compared on a sentence of their own, see the [log](../PerformanceLeague-LOG.md).
 - **C++:** `audiocpp_cli --backend cpu --threads 8 --metrics`, its own `wall_ms`, the same model file as ours, seed 42. One run a sentence.
   `examples/CrispASR`, revision `f9678a44`, `--gpu-backend cpu -t 8`, from the end of loading to the finished file by its log; `examples/s2.cpp`, revision `bf17508`, 8 threads, the times it prints.
-- **Words:** Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MOSS Nano, MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct.
+- **Words:** ours of MOSS Nano were read by Whisper medium (the base model misheard two words of them). Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MOSS Nano, MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct.
 - **Ours** are the times on the cards (narration, seed 42 where the voice takes one), from December 2026, unless a date says otherwise. They were not taken on the same day as the C++ ones. Some cards carry older, slower times: MeloTTS says 2.27, Chatterbox Turbo 2.01, Orpheus 7.7 and Bark Small 4.8; for these four today's times are used.
 - A voice says a sentence at its own pace, so compare the time for each second of speech and not the seconds alone. Differences below a fifth mean little.
