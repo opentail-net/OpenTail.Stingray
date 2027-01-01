@@ -65,6 +65,30 @@ public sealed class HeadKvCacheTests
         Assert.Equal(Mix(4, 100, 200), output[4], 1e-3f);
     }
 
+    /// <summary>A window gives what a cache of the last positions alone gives, however often it has gone round.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(7)]
+    [InlineData(23)]
+    public void Attend_WithAWindow_SeesTheLastPositionsOnly(int positions)
+    {
+        const int Heads = 4, Dim = 32, Window = 7;
+        var random = new Random(positions);
+        float[] Row() => [.. Enumerable.Range(0, Heads * Dim).Select(_ => random.NextSingle() * 2 - 1)];
+        HeadKvCache windowed = new(Heads, Dim, capacity: 2, window: Window), lastOnly = new(Heads, Dim);
+        for (int i = 0; i < positions; i++)
+        {
+            float[] key = Row(), value = Row();
+            windowed.Append(key, value);
+            if (i >= positions - Window) lastOnly.Append(key, value);
+        }
+        float[] query = Row(), expected = lastOnly.Attend(query), actual = windowed.Attend(query);
+
+        Assert.Equal(Math.Min(positions, Window), windowed.Count);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-5f);
+        if (positions >= Window) Assert.Throws<InvalidOperationException>(() => windowed.Truncate(1));
+    }
+
     [Fact]
     public void Truncate_ForgetsLaterPositions()
     {

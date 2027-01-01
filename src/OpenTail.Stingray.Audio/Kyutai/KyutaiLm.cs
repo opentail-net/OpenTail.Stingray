@@ -1,5 +1,6 @@
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Kyutai;
 
@@ -58,22 +59,42 @@ public static class KyutaiMath
     /// (x[2i], x[2i+1]) of each head are rotated by position * max_period^(-2i/D). Applied in place to <paramref name="buf"/>
     /// at <paramref name="offset"/>, for <paramref name="heads"/> heads of <paramref name="headDim"/>.
     /// </summary>
-    public static void RopeInterleaved(float[] buf, int offset, int heads, int headDim, int position)
+    public static void RopeInterleaved(float[] buf, int offset, int heads, int headDim, int position) =>
+        RopeInterleaved(buf, offset, heads, headDim, RopeTurns(headDim, position));
+
+    /// <summary>The cosine and sine of each pair of a head at this position: the same for every head and layer.</summary>
+    internal static (float Cos, float Sin)[] RopeTurns(int headDim, int position)
     {
-        int pairs = headDim / 2;
+        var turns = new (float Cos, float Sin)[headDim / 2];
+        for (int i = 0; i < turns.Length; i++)
+        {
+            double angle = position * Math.Exp(-i * Math.Log(KyutaiArchitecture.RopeMaxPeriod) * 2.0 / headDim);
+            turns[i] = ((float)Math.Cos(angle), (float)Math.Sin(angle));
+        }
+        return turns;
+    }
+
+    internal static void RopeInterleaved(float[] buf, int offset, int heads, int headDim, (float Cos, float Sin)[] turns)
+    {
         for (int h = 0; h < heads; h++)
         {
             int b = offset + h * headDim;
-            for (int i = 0; i < pairs; i++)
+            for (int i = 0; i < turns.Length; i++)
             {
-                double freq = Math.Exp(-i * Math.Log(KyutaiArchitecture.RopeMaxPeriod) * 2.0 / headDim);
-                double angle = position * freq;
-                float c = (float)Math.Cos(angle), s = (float)Math.Sin(angle);
+                (float c, float s) = turns[i];
                 float re = buf[b + 2 * i], im = buf[b + 2 * i + 1];
                 buf[b + 2 * i] = re * c - im * s;
                 buf[b + 2 * i + 1] = re * s + im * c;
             }
         }
+    }
+
+    /// <summary>The gate of both networks' feed-forward: silu(first half) * second half.</summary>
+    internal static unsafe float[] SiluGate(float[] x)
+    {
+        int n = x.Length / 2;
+        fixed (float* p = x) SimdKernels.SiLuMul(p, p + n, n);
+        return x[..n];
     }
 
     /// <summary>y = W x for W stored row-major as [outDim, inDim] (PyTorch Linear layout, no bias).</summary>
@@ -154,22 +175,15 @@ public sealed class KyutaiLm
     /// <summary>Speaker keys and values of every layer, computed once per voice.</summary>
     public sealed class CrossSource
     {
-        public required int Length;
-        public required float[][] K;   // [layer] -> [Length * 2048]
-        public required float[][] V;
+        public required HeadKvCache[] Layers;
     }
 
-    /// <summary>
-    /// The self-attention cache of one generation of up to Capacity frames. It is a ring of <see cref="Slots"/> rows: a step
-    /// attends to the last <see cref="KyutaiArchitecture.Context"/> frames only, so frame p lives in row p % Slots.
-    /// </summary>
+    /// <summary>The self-attention cache of one generation of up to Capacity frames. A step attends to the last <see cref="KyutaiArchitecture.Context"/> frames only, so no more are kept.</summary>
     public sealed class State
     {
         public required int Capacity;
-        public required int Slots;
         public int Position;
-        public required float[][] K;   // [layer] -> [Slots * 2048]
-        public required float[][] V;
+        public required HeadKvCache[] Layers;
     }
 
     private KyutaiLm(float[][] audioEmb, float[] textEmb, DenseMatrix textOut1, DenseMatrix textOut2, DenseMatrix textLinear, float[] outNorm,
@@ -294,38 +308,28 @@ public sealed class KyutaiLm
         for (int i = 0; i < src.Length; i++) src[i] += pos[i];
         frames = length;
 
-        var k = new float[KyutaiArchitecture.Layers][];
-        var v = new float[KyutaiArchitecture.Layers][];
-        for (int l = 0; l < KyutaiArchitecture.Layers; l++)
+        var layers = new HeadKvCache[KyutaiArchitecture.Layers];
+        float[] k = new float[frames * D], v = new float[frames * D];
+        for (int l = 0; l < layers.Length; l++)
         {
-            k[l] = new float[frames * D];
-            v[l] = new float[frames * D];
-            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossK, k[l], frames, D, D);
-            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossV, v[l], frames, D, D);
+            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossK, k, frames, D, D);
+            DenseKernels.LinearBatchedNoBias(src, _layers[l].CrossV, v, frames, D, D);
+            layers[l] = new HeadKvCache(KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, frames);
+            for (int t = 0; t < frames; t++) layers[l].Append(k.AsSpan(t * D, D), v.AsSpan(t * D, D));
         }
-        return new CrossSource { Length = frames, K = k, V = v };
+        return new CrossSource { Layers = layers };
     }
 
     /// <summary>A fresh self-attention cache for up to <paramref name="capacity"/> frames.</summary>
     public State NewState(int capacity)
     {
         if (capacity <= 0) throw new ArgumentOutOfRangeException(nameof(capacity));
-        return NewState(capacity, Math.Min(capacity, KyutaiArchitecture.Context));
-    }
-
-    /// <summary>As <see cref="NewState(int)"/> with the ring size given, so a test can compare a ring with a full cache.</summary>
-    internal State NewState(int capacity, int slots)
-    {
-        if (slots < Math.Min(capacity, KyutaiArchitecture.Context)) throw new ArgumentOutOfRangeException(nameof(slots));
-        const int D = KyutaiArchitecture.Dim;
-        var k = new float[KyutaiArchitecture.Layers][];
-        var v = new float[KyutaiArchitecture.Layers][];
-        for (int l = 0; l < KyutaiArchitecture.Layers; l++)
+        return new State
         {
-            k[l] = new float[slots * D];
-            v[l] = new float[slots * D];
-        }
-        return new State { Capacity = capacity, Slots = slots, K = k, V = v };
+            Capacity = capacity,
+            Layers = [.. Enumerable.Range(0, KyutaiArchitecture.Layers).Select(_ => new HeadKvCache(KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim,
+                Math.Min(capacity, 128), window: KyutaiArchitecture.Context))],
+        };
     }
 
     /// <summary>
@@ -342,6 +346,7 @@ public sealed class KyutaiLm
             throw new ArgumentException($"Expected {KyutaiArchitecture.AudioCodebooks} audio tokens.", nameof(audioTokens));
         if (state.Position >= state.Capacity) throw new InvalidOperationException("Kyutai state is full.");
 
+        using var writing = SimdKernels.ForWriting();
         const int D = KyutaiArchitecture.Dim;
         int pos = state.Position;
 
@@ -351,14 +356,11 @@ public sealed class KyutaiLm
         {
             int tok = audioTokens[c];
             if (tok == KyutaiArchitecture.ZeroToken) continue;
-            var e = _audioEmb[c];
-            int row = tok * D;
-            for (int i = 0; i < D; i++) x[i] += e[row + i];
+            TensorPrimitives.Add(x, _audioEmb[c].AsSpan(tok * D, D), x);
         }
-        for (int i = 0; i < D; i++) x[i] += conditionSum[i];
+        TensorPrimitives.Add(x, conditionSum, x);
 
-        int window = Math.Min(pos + 1, KyutaiArchitecture.Context);
-        int first = pos + 1 - window;
+        var turns = KyutaiMath.RopeTurns(KyutaiArchitecture.HeadDim, pos);
         for (int l = 0; l < _layers.Length; l++)
         {
             Layer w = _layers[l];
@@ -366,36 +368,17 @@ public sealed class KyutaiLm
             // Self-attention over the last Context frames, interleaved RoPE, scale 1/sqrt(head dim).
             var xn = KyutaiMath.RmsNorm(x, w.Norm1);
             var qkv = w.SelfIn.Apply(xn);
-            var q = qkv.AsSpan(0, D).ToArray();
-            var k = qkv.AsSpan(D, D).ToArray();
-            var v = qkv.AsSpan(2 * D, D).ToArray();
-            KyutaiMath.RopeInterleaved(q, 0, KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, pos);
-            KyutaiMath.RopeInterleaved(k, 0, KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, pos);
-            int slot = pos % state.Slots;
-            Array.Copy(k, 0, state.K[l], slot * D, D);
-            Array.Copy(v, 0, state.V[l], slot * D, D);
-            var attn = Attend(q, state.K[l], state.V[l], first, pos, state.Slots, D);
-            var attnOut = w.SelfOut.Apply(attn);
-            for (int i = 0; i < D; i++) x[i] += attnOut[i];
+            KyutaiMath.RopeInterleaved(qkv, 0, 2 * KyutaiArchitecture.Heads, KyutaiArchitecture.HeadDim, turns); // the queries and the keys
+            state.Layers[l].Append(qkv.AsSpan(D, D), qkv.AsSpan(2 * D, D));
+            TensorPrimitives.Add(x, w.SelfOut.Apply(state.Layers[l].Attend(qkv)), x);
 
             // Cross-attention over the speaker source (no positional rotation on the query or keys).
             var cn = KyutaiMath.LayerNorm(x, w.NormCrossW, w.NormCrossB);
-            var cq = w.CrossQ.Apply(cn);
-            var cattn = AttendAll(cq, cross.K[l], cross.V[l], cross.Length, D);
-            var crossOut = w.CrossOut.Apply(cattn);
-            for (int i = 0; i < D; i++) x[i] += crossOut[i];
+            TensorPrimitives.Add(x, w.CrossOut.Apply(cross.Layers[l].Attend(w.CrossQ.Apply(cn))), x);
 
             // Gated feed-forward: silu(first half) * second half.
             var fn = KyutaiMath.RmsNorm(x, w.Norm2);
-            var gi = w.GateIn.Apply(fn);
-            var act = new float[KyutaiArchitecture.GatingHidden];
-            for (int j = 0; j < act.Length; j++)
-            {
-                float g = gi[j];
-                act[j] = g / (1f + MathF.Exp(-g)) * gi[KyutaiArchitecture.GatingHidden + j];
-            }
-            var ffOut = w.GateOut.Apply(act);
-            for (int i = 0; i < D; i++) x[i] += ffOut[i];
+            TensorPrimitives.Add(x, w.GateOut.Apply(KyutaiMath.SiluGate(w.GateIn.Apply(fn))), x);
         }
 
         state.Position = pos + 1;
@@ -423,64 +406,5 @@ public sealed class KyutaiLm
             for (int i = 0; i < D; i++) y[i] += b[i];
         }
         return y;
-    }
-
-    /// <summary>Causal attention for one query over frames [first, last] of a ring of <paramref name="slots"/> rows (scale 1/sqrt(head dim)).</summary>
-    internal static float[] Attend(float[] q, float[] keys, float[] values, int first, int last, int slots, int dim)
-    {
-        const int H = KyutaiArchitecture.HeadDim;
-        var outBuf = new float[dim];
-        int n = last - first + 1;
-        float scale = 1f / MathF.Sqrt(H);
-        var scores = new float[n];
-        for (int h = 0; h < KyutaiArchitecture.Heads; h++)
-        {
-            int qo = h * H;
-            float max = float.NegativeInfinity;
-            for (int j = 0; j < n; j++)
-            {
-                int ko = (first + j) % slots * dim + h * H;
-                scores[j] = TensorPrimitives.Dot(q.AsSpan(qo, H), keys.AsSpan(ko, H)) * scale;
-                if (scores[j] > max) max = scores[j];
-            }
-            float sum = 0f;
-            for (int j = 0; j < n; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-            for (int j = 0; j < n; j++)
-            {
-                float p = scores[j] / sum;
-                int vo = (first + j) % slots * dim + h * H;
-                TensorPrimitives.MultiplyAdd(values.AsSpan(vo, H), p, outBuf.AsSpan(qo, H), outBuf.AsSpan(qo, H));
-            }
-        }
-        return outBuf;
-    }
-
-    /// <summary>Non-causal attention for one query over all <paramref name="length"/> source frames (scale 1/sqrt(head dim)).</summary>
-    private static float[] AttendAll(float[] q, float[] keys, float[] values, int length, int dim)
-    {
-        const int H = KyutaiArchitecture.HeadDim;
-        var outBuf = new float[dim];
-        float scale = 1f / MathF.Sqrt(H);
-        var scores = new float[length];
-        for (int h = 0; h < KyutaiArchitecture.Heads; h++)
-        {
-            int qo = h * H;
-            float max = float.NegativeInfinity;
-            for (int j = 0; j < length; j++)
-            {
-                int ko = j * dim + h * H;
-                scores[j] = TensorPrimitives.Dot(q.AsSpan(qo, H), keys.AsSpan(ko, H)) * scale;
-                if (scores[j] > max) max = scores[j];
-            }
-            float sum = 0f;
-            for (int j = 0; j < length; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-            for (int j = 0; j < length; j++)
-            {
-                float p = scores[j] / sum;
-                int vo = j * dim + h * H;
-                TensorPrimitives.MultiplyAdd(values.AsSpan(vo, H), p, outBuf.AsSpan(qo, H), outBuf.AsSpan(qo, H));
-            }
-        }
-        return outBuf;
     }
 }

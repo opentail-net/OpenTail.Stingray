@@ -9,7 +9,7 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > **Completed sections moved (2026-11-25).** Sections A1, A6–A10, A16–A20, A22–A27, A31, B1, B2 and B4 were finished and have moved to [done/00-current-work-completed-items-2026-11.md](done/00-current-work-completed-items-2026-11.md). A5, A15, A28, A29 and A30 followed on 2026-12-22. A21 and A32 stay here.
 
 > **THE ORDER (owner, 2027-01-01). Finish a step before the next; everything else waits.**
-> 1. [ ] **Speed, for the voices of MOSS Nano's shape:** [ ] Bark Small (begun), [ ] Kyutai, [ ] XTTS-v2, [ ] Chatterbox Turbo, [ ] VoxCPM2, [ ] MusicGen, [ ] AudioGen. [What to look for, and the results](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
+> 1. [ ] **Speed, for the voices of MOSS Nano's shape:** [ ] Bark Small (begun), [x] Kyutai, [ ] XTTS-v2, [ ] Chatterbox Turbo, [ ] VoxCPM2, [ ] MusicGen, [ ] AudioGen. [What to look for, and the results](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
 > 2. [ ] **Five new speech models:** [ ] Chatterbox, the original (half done, not committed), [ ] ZONOS3 Mini, [ ] Supertonic 3, [ ] Nemotron 3 Diarization, [ ] Cohere Transcribe 2. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
 > 3. [x] **The two known speech recognition mistakes** (items 33 and 34, FunASR's stream times first): fixed on 2026-12-31 already (`e7094d38`), [what was done](done/bugstofix-resolved-2026-12.md).
 >

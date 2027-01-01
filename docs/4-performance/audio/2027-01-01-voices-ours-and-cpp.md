@@ -54,7 +54,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 - **Next (owner, 2027-01-01, top of the list): the same for the voices of the same shape.** Found by reading the code; nothing here is measured yet. For each: times and highest memory before and after, words checked, and a change stays only if it is measured faster.
   - [ ] **XTTS-v2**: the same kind of network (GPT-2, step by step), all in floats, pool not kept awake. Its checkpoint was not found in the model folders.
   - [ ] **Bark Small**: same kind and width; 8 bits exist but are off by default, pool not kept awake.
-  - [ ] **Kyutai**: a small network runs 32 times a frame, pool not kept awake.
+  - [x] **Kyutai** (2027-01-01): 2.66 to **2.16** and 2.68 to **2.33** s per second of speech, the sound files the same byte for byte, memory level at 6.1 to 6.2 GB.
+    Its small network runs 32 times a frame and reads 2.7 GB for it, so the speed of the memory limits the rest. [Stages and the 8-bit mode](../../done/2026-12-18-kyutai-tts-plan.md#second-performance-pass-2027-01-01). No C++ time yet.
   - [ ] **Chatterbox Turbo**: matrices compressed already; pool not kept awake.
   - [ ] **VoxCPM2**: its residual network reads 8 bits in place; the step projection is in floats; pool not kept awake in either.
   - [ ] **MusicGen and AudioGen** (music and sounds, one shared network): floats, pool not kept awake. No checkpoint found in the model folders.

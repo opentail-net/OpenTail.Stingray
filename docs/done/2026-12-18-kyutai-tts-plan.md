@@ -143,3 +143,22 @@ The flat first-codebook logits recorded as a blocker above were not a fault.
   - The LM and depformer now read about 4.8 GB of weights per audio frame, which is what limits them on this machine.
 - [x] DRY pass (2026-12-19): Bark and Dia had their own copies of the float32/Q8_0 matrix type; all three now use `Primitives/DenseMatrix.cs`. Bark and Dia reference goldens pass unchanged.
 - [x] Live server request (2026-12-19, Server.Host): a named voice and the default voice with a one-second `<break>`, both transcribed word for word by Whisper large-v3 (11.5 s and 13.8 s per request); an unknown voice is a 400 that lists the installed ones.
+
+## Second performance pass (2027-01-01)
+
+The same changes as in MOSS Nano: the keys and values of each head lie next to each other (`HeadKvCache`, which can now keep a window of the last positions), the heads are shared between the threads, and the
+threads stay awake between the steps. The rotary angles are worked out once a frame instead of once a layer and head. The small network (depformer) uses the same cache.
+
+Command line, `kyutai-tts-1.6b-en_fr`, 8 threads, old and new in turn, processor in light use by other programs:
+
+| Sentence, seed | Weights | Before | After |
+|---|---|---|---|
+| "The meeting starts at nine…", 42 | as in the checkpoint (bfloat16, the default) | 2.66 | **2.16** |
+| "Wow, that was…", 1 | the same | 2.68 | **2.33** |
+| "The meeting starts at nine…", 42 | 8 bits (`STINGRAY_TTS_KYUTAI_Q8=1`) | 1.90 | 1.40 |
+| "Wow, that was…", 1 | 8 bits | 1.94 | 2.07, every stage slower than in the run before: to repeat on a quiet computer |
+
+Seconds of work per second of speech, without loading. The sound files of the default are the same byte for byte; highest memory 6.1 to 6.2 GB in both. By stage: the large network 5.4 to 5.5 s, now 3.9 to
+4.2 s; the small one 5.0 to 5.2 s, now 4.4 to 4.9 s. The small one reads about 2.7 GB of weights a frame, so the speed of the memory limits it. Whisper base reads the four new clips back word for word.
+
+`KyutaiPrecisionTests` (runs on request only): the default weights change none of 58 text and 1,344 sound choices. 8 bits stay opt-in: they change 189 of the 1,344, and whether that can be heard has not been measured.

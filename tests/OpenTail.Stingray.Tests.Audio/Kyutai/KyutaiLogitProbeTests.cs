@@ -63,6 +63,6 @@ public sealed class KyutaiLogitProbeTests
             }
         }
         float[] sumCond = cond;
-        Console.WriteLine($"[KY-PROBE] condition sum rms={Math.Sqrt(sumCond.Sum(c => (double)c * c) / sumCond.Length):F3}; cross src frames={cross.Length}");
+        Console.WriteLine($"[KY-PROBE] condition sum rms={Math.Sqrt(sumCond.Sum(c => (double)c * c) / sumCond.Length):F3}; cross src frames={cross.Layers[0].Count}");
     }
 }

@@ -1,5 +1,6 @@
 using System.Numerics.Tensors;
 using OpenTail.Stingray.Audio.Primitives;
+using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Audio.Kyutai;
 
@@ -53,12 +54,10 @@ public sealed class KyutaiDepformer
     }
 
     /// <summary>The KV cache of one frame (the 32 codebook steps).</summary>
-
     public sealed class FrameState
     {
         public int Step;
-        public required float[][] K;   // [layer][32 * 1024]
-        public required float[][] V;
+        public required HeadKvCache[] Layers;
     }
 
     private KyutaiDepformer(DenseMatrix[] inProj, float[][] emb, float[][] embLowRank, float[] textEmb, float[] textOut1, float[] textOut2, DenseMatrix[] heads, Layer[] layers)
@@ -150,17 +149,10 @@ public sealed class KyutaiDepformer
     }
 
     /// <summary>A fresh per-frame state (call once per frame).</summary>
-    public FrameState NewFrame()
+    public FrameState NewFrame() => new()
     {
-        var k = new float[KyutaiDepformerArchitecture.Layers][];
-        var v = new float[KyutaiDepformerArchitecture.Layers][];
-        for (int l = 0; l < k.Length; l++)
-        {
-            k[l] = new float[KyutaiDepformerArchitecture.Steps * D];
-            v[l] = new float[KyutaiDepformerArchitecture.Steps * D];
-        }
-        return new FrameState { Step = 0, K = k, V = v };
-    }
+        Layers = [.. _layers.Select(_ => new HeadKvCache(KyutaiDepformerArchitecture.Heads, KyutaiDepformerArchitecture.HeadDim, KyutaiDepformerArchitecture.Steps))],
+    };
 
     /// <summary>
     /// Samples the 32 audio tokens of one frame. <paramref name="textToken"/> is the frame's text token and
@@ -170,6 +162,7 @@ public sealed class KyutaiDepformer
     public int[] SampleFrame(int textToken, float[] hidden, Random rng, float temperature = 0.6f, int topK = 250)
     {
         ArgumentNullException.ThrowIfNull(rng);
+        using var writing = SimdKernels.ForWriting(); // the pool stays awake between the 32 steps
         var state = NewFrame();
         var audio = new int[KyutaiDepformerArchitecture.Steps];
         int prev = textToken;
@@ -194,54 +187,19 @@ public sealed class KyutaiDepformer
         int set = KyutaiDepformerArchitecture.Schedule[cb];
         float[] x = _in[set].Apply(hidden);
         float[] last = LastTokenInput(cb, prevToken);
-        for (int i = 0; i < D; i++) x[i] += last[i];
-
-        const int H = KyutaiDepformerArchitecture.HeadDim;
-        const int Nh = KyutaiDepformerArchitecture.Heads;
-        const int Hid = KyutaiDepformerArchitecture.Hidden;
-        float scale = 1f / MathF.Sqrt(H);
+        TensorPrimitives.Add(x, last, x);
 
         for (int l = 0; l < _layers.Length; l++)
         {
             Layer w = _layers[l];
             var xn = KyutaiMath.RmsNorm(x, w.Norm1);
             var qkv = w.InProj[set].Apply(xn);
-            var q = qkv.AsSpan(0, D).ToArray();
-            Array.Copy(qkv, D, state.K[l], cb * D, D);
-            Array.Copy(qkv, 2 * D, state.V[l], cb * D, D);
-
             // Causal over this frame's steps 0..cb, no positional rotation.
-            var att = new float[D];
-            var scores = new float[cb + 1];
-            for (int h = 0; h < Nh; h++)
-            {
-                float max = float.NegativeInfinity;
-                for (int j = 0; j <= cb; j++)
-                {
-                    scores[j] = TensorPrimitives.Dot(q.AsSpan(h * H, H), state.K[l].AsSpan(j * D + h * H, H)) * scale;
-                    if (scores[j] > max) max = scores[j];
-                }
-                float sum = 0f;
-                for (int j = 0; j <= cb; j++) { scores[j] = MathF.Exp(scores[j] - max); sum += scores[j]; }
-                for (int j = 0; j <= cb; j++)
-                {
-                    float p = scores[j] / sum;
-                    TensorPrimitives.MultiplyAdd(state.V[l].AsSpan(j * D + h * H, H), p, att.AsSpan(h * H, H), att.AsSpan(h * H, H));
-                }
-            }
-            var o = w.OutProj[set].Apply(att);
-            for (int i = 0; i < D; i++) x[i] += o[i];
+            state.Layers[l].Append(qkv.AsSpan(D, D), qkv.AsSpan(2 * D, D));
+            TensorPrimitives.Add(x, w.OutProj[set].Apply(state.Layers[l].Attend(qkv)), x);
 
             var fn = KyutaiMath.RmsNorm(x, w.Norm2);
-            var gi = w.GateIn[set].Apply(fn);
-            var act = new float[Hid];
-            for (int j = 0; j < Hid; j++)
-            {
-                float g = gi[j];
-                act[j] = g / (1f + MathF.Exp(-g)) * gi[Hid + j];
-            }
-            var go = w.GateOut[set].Apply(act);
-            for (int i = 0; i < D; i++) x[i] += go[i];
+            TensorPrimitives.Add(x, w.GateOut[set].Apply(KyutaiMath.SiluGate(w.GateIn[set].Apply(fn))), x);
         }
 
         state.Step = cb + 1;

@@ -11,7 +11,8 @@ namespace OpenTail.Stingray.Audio.Primitives;
 /// <param name="capacity">Positions to make room for at first; the cache grows when they are used up.</param>
 /// <param name="queryHeads">More query heads than key-value heads means that each key-value head serves the same number of neighbouring query heads.</param>
 /// <param name="scale">Multiplies the scores; left out, it is 1 / sqrt(headDim).</param>
-public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int queryHeads = 0, float? scale = null)
+/// <param name="window">Keeps the last so many positions only: a new one takes the place of the oldest. 0 keeps all. The order of the rows means nothing to the attention.</param>
+public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int queryHeads = 0, float? scale = null, int window = 0)
 {
     /// <summary>Below this many values per step, sharing the heads between threads costs more than it saves.</summary>
     private const int ParallelFrom = 1 << 16;
@@ -20,6 +21,8 @@ public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int 
     private readonly float _scale = scale ?? 1f / MathF.Sqrt(headDim);
     private readonly float[][] _keys = NewRows(heads, headDim, capacity);
     private readonly float[][] _values = NewRows(heads, headDim, capacity);
+
+    private int _oldest; // with a full window: the row that the next position takes
 
     /// <summary>Positions stored.</summary>
     public int Count { get; private set; }
@@ -41,13 +44,15 @@ public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int 
     public void Truncate(int count)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, Count);
+        if (window > 0 && Count == window) throw new InvalidOperationException("A full window has lost the order of its positions.");
         Count = count;
     }
 
     /// <summary>Adds the keys and values of the next position, each [heads * headDim].</summary>
     public void Append(ReadOnlySpan<float> key, ReadOnlySpan<float> value)
     {
-        int at = Count * headDim;
+        bool full = window > 0 && Count == window;
+        int at = (full ? _oldest : Count) * headDim;
         for (int h = 0; h < heads; h++)
         {
             if (at == _keys[h].Length)
@@ -58,7 +63,8 @@ public sealed class HeadKvCache(int heads, int headDim, int capacity = 256, int 
             key.Slice(h * headDim, headDim).CopyTo(_keys[h].AsSpan(at));
             value.Slice(h * headDim, headDim).CopyTo(_values[h].AsSpan(at));
         }
-        Count++;
+        if (full) _oldest = (_oldest + 1) % window;
+        else Count++;
     }
 
     /// <summary>
