@@ -137,13 +137,16 @@ public sealed class SenseVoicePipeline : ISpeechToTextPipeline
         float[] pcm16k = request.AudioSamples;
         if (request.SampleRate != SampleRate)
             pcm16k = AudioResampler.Resample(pcm16k, request.SampleRate, SampleRate);
-        var duration = TimeSpan.FromSeconds((double)pcm16k.Length / SampleRate);
 
-        var r = Transcribe(pcm16k, string.IsNullOrEmpty(request.Language) ? "auto" : request.Language);
-        string lang = r.Language?.Trim('<', '|', '>') is { Length: > 0 } l ? l : request.Language ?? "auto";
-        string text = r.Text.Trim();
-        var segment = new SpeechSegment { Id = 0, Start = TimeSpan.Zero, End = duration, Text = text, Probability = 1.0f };
-        return new SpeechToTextResult(text, lang, duration, [segment]);
+        // Read whole, an eleven-minute meeting lost 1,438 of its 1,992 words (2027-01-01): the model knows pieces of up to half a minute.
+        string? heard = null;
+        var result = Parakeet.ParakeetSplitter.TranscribeInPieces(pcm16k, request, "", piece =>
+        {
+            var r = Transcribe(piece, string.IsNullOrEmpty(request.Language) ? "auto" : request.Language);
+            if (r.Language?.Trim('<', '|', '>') is { Length: > 0 } language) heard ??= language;
+            return (r.Text.Trim(), []);
+        });
+        return new SpeechToTextResult(result.Text, heard ?? request.Language ?? "auto", result.Duration, result.Segments);
     }
 
     /// <summary>SenseVoice-Small is an offline, whole-utterance CTC model: buffer the stream, then one pass.</summary>

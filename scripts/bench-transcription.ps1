@@ -52,6 +52,7 @@ $table = @(
     @("parakeet-ctc-0.6b", "parakeet", "parakeet-ctc-0.6b-q4_k.gguf", "crisp"),
     @("parakeet-tdt-0.6b-v2", "parakeet", "parakeet-tdt-0.6b-v2/parakeet-tdt-0.6b-v2-q4_k.gguf", "crisp"),
     @("parakeet-tdt-0.6b-v3", "parakeet", "parakeet-tdt-0.6b-v3/parakeet-tdt-0.6b-v3-q4_k.gguf", "crisp"),
+    @("phonon-2", "phonon-2", "phonon-2/phonon2-q8_0.gguf", "crisp"),
     @("citrinet-256", "citrinet", "citrinet-asr/Citrinet-ASR-GGUF/citrinet-asr-q8_0.gguf", "audio", "", "citrinet_asr"),
     @("cohere-2-nano", "cohere", "cohere-transcribe-2-nano/model.safetensors", "audio", "cohere-transcribe-2-nano/cohere-transcribe-2.0-nano-bf16.gguf", "cohere_asr2"),
     @("cohere-2", "cohere", "cohere-transcribe-2/model.safetensors", "audio", "cohere-transcribe-2", "cohere_asr2"),

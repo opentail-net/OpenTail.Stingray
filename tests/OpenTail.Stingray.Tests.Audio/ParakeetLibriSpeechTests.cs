@@ -35,6 +35,22 @@ public sealed class ParakeetLibriSpeechTests
         ["librispeech_test_other_7902-96591-0001"] = "don't cry he said i was obliged to come",
     };
 
+    /// <summary>Phonon-2, whose 8-bit weights stay in 8 bits. CrispASR 0.8.29 writes the same four texts (2027-01-01).</summary>
+    [Fact]
+    public void Phonon2_WritesWhatIsSaid_AndReadsTheExpectedWords()
+    {
+        string? model = AudioTestPaths.FindModelFile("phonon2-q8_0.gguf"), clips = Find("examples/audio.cpp/assets/asr_validation/librispeech");
+        Assert.SkipUnless(model != null && clips != null, "phonon2-q8_0.gguf or the LibriSpeech clips not found");
+        using var pipeline = OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline.Load(model!);
+        string hear(string clip, params string[] expected)
+        {
+            var (samples, rate, _) = WavReader.ReadWav(Path.Combine(clips!, clip + ".wav"));
+            return string.Join(' ', Words(pipeline.Transcribe(new SpeechToTextRequest { AudioSamples = samples, SampleRate = rate, ExpectedWords = expected }).Text)).ToLowerInvariant();
+        }
+        foreach (var (clip, text) in s_crispAsr) Assert.Equal(text, hear(clip));
+        Assert.Equal("don't cry he said i was obliged to come", hear("librispeech_test_other_7902-96591-0001", "Tintoret", "merganser", "Hollan")); // names that are not there change nothing
+    }
+
     [Theory]
     [InlineData("parakeet-ctc-0.6b-q4_k.gguf", 0.06)]
     [InlineData("parakeet-ctc-0.6b-f16.gguf", 0.06)]

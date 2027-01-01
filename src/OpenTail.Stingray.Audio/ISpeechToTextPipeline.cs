@@ -39,6 +39,9 @@ public sealed record SpeechToTextRequest
     public float Temperature { get; init; } = 0.0f;
     public int BeamSize { get; init; } = 1;
     public string? InitialPrompt { get; init; }
+
+    /// <summary>Names and terms the recording is expected to contain, so that they are spelt like this. Only the transducers of the Parakeet family (TDT, Phonon-2) read it, up to <see cref="Primitives.ExpectedWords.Most"/>.</summary>
+    public IReadOnlyList<string> ExpectedWords { get; init; } = [];
     public Action<int, int>? Progress { get; init; }
 
     /// <summary>Stops a long transcription between its pieces. Only Parakeet, which cuts long recordings into pieces, reads it.</summary>

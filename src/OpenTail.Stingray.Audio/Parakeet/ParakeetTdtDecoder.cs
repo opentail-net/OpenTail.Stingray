@@ -21,11 +21,14 @@ public sealed class ParakeetTdtDecoder
     private readonly ParakeetWeights _weights;
     private readonly ParakeetTdtWeights _tdt;
 
-    public ParakeetTdtDecoder(ParakeetTokenizer tokenizer, ParakeetWeights weights)
+    private readonly ExpectedWords? _expected;
+
+    public ParakeetTdtDecoder(ParakeetTokenizer tokenizer, ParakeetWeights weights, IReadOnlyList<string>? expectedWords = null)
     {
         _tokenizer = tokenizer;
         _weights = weights;
         _tdt = weights.Tdt ?? throw new InvalidOperationException("This Parakeet checkpoint has no TDT head (joint.out.weight).");
+        if (expectedWords is { Count: > 0 }) _expected = new(expectedWords, tokenizer.Pieces, weights.BlankTokenId);
     }
 
     /// <summary>Emitted token ids with the encoder frame each was emitted at.</summary>
@@ -49,6 +52,7 @@ public sealed class ParakeetTdtDecoder
 
         var emitted = new List<(int, int, int)>();
         var mid = new float[tdt.JointHidden];
+        var heard = new ExpectedWords.State();
         int frame = 0;
         while (frame < numFrames)
         {
@@ -59,7 +63,7 @@ public sealed class ParakeetTdtDecoder
                 for (int i = 0; i < mid.Length; i++) mid[i] = MathF.Max(0f, e[i] + predProj[i]);
                 var logits = DenseKernels.Linear(mid, tdt.JointOutWeight, tdt.JointOutBias, tdt.JointHidden, tdt.OutputDim);
 
-                int tok = ArgMax(logits, 0, tokenCount);
+                int tok = _expected is null ? ArgMax(logits, 0, tokenCount) : _expected.Choose(logits, tokenCount, ref heard);
                 int skip = tdt.Durations[ArgMax(logits, tokenCount, nDur)];
 
                 if (tok != blank)

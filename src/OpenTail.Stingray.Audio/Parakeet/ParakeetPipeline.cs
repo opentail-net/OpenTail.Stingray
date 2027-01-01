@@ -74,7 +74,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
         {
             request.Cancellation.ThrowIfCancellationRequested();
             var (start, length) = pieces[i];
-            var (text, pieceSegments) = TranscribePiece(pcm16k.AsSpan(start, length));
+            var (text, pieceSegments) = TranscribePiece(pcm16k.AsSpan(start, length), request.ExpectedWords);
             if (text.Length > 0) texts.Add(text);
             var offset = TimeSpan.FromSeconds((double)start / SampleRate);
             foreach (var segment in pieceSegments)
@@ -89,7 +89,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
             segments: segments);
     }
 
-    private (string Text, IReadOnlyList<SpeechSegment> Segments) TranscribePiece(ReadOnlySpan<float> pcm16k)
+    private (string Text, IReadOnlyList<SpeechSegment> Segments) TranscribePiece(ReadOnlySpan<float> pcm16k, IReadOnlyList<string> expectedWords)
     {
         // 1. Extract 80-channel Log-Mel Spectrogram
         float[] mel = _melExtractor.ExtractMel(pcm16k);
@@ -106,7 +106,7 @@ public sealed class ParakeetPipeline : ISpeechToTextPipeline
 
         // 3. Greedy decoding: TDT transducer when the checkpoint has one (no CTC head), otherwise CTC collapse.
         var (fullText, _, segments) = ctcLogits is null
-            ? new ParakeetTdtDecoder(_tokenizer, _weights).DecodeGreedy(hidden, numConformerFrames, TimeSpan.Zero)
+            ? new ParakeetTdtDecoder(_tokenizer, _weights, expectedWords).DecodeGreedy(hidden, numConformerFrames, TimeSpan.Zero)
             : _decoder.DecodeGreedy(
                 ctcLogits: ctcLogits,
                 numFrames: numConformerFrames,

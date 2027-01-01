@@ -225,7 +225,7 @@ public static class OpenAiAudioEndpoints
         float[]? samples = null;
         int sampleRate = 16000;
         string? language = null;
-        string? prompt = null;
+        string? prompt = null, words = null;
         string? model = null;
         float temperature = 0.0f;
         string responseFormat = "json";
@@ -257,6 +257,7 @@ public static class OpenAiAudioEndpoints
             language = form["language"].FirstOrDefault();
             model = form["model"].FirstOrDefault();
             prompt = form["prompt"].FirstOrDefault() ?? form["initial_prompt"].FirstOrDefault();
+            words = form["hotwords"].FirstOrDefault();
             responseFormat = form["response_format"].FirstOrDefault() ?? "json";
 
             string? tempText = form["temperature"].FirstOrDefault();
@@ -305,6 +306,7 @@ public static class OpenAiAudioEndpoints
             if (ctx.Request.Query.TryGetValue("language", out var langVal)) language = langVal.ToString();
             if (ctx.Request.Query.TryGetValue("model", out var modelVal)) model = modelVal.ToString();
             if (ctx.Request.Query.TryGetValue("prompt", out var promptVal)) prompt = promptVal.ToString();
+            if (ctx.Request.Query.TryGetValue("hotwords", out var wordsVal)) words = wordsVal.ToString();
             if (ctx.Request.Query.TryGetValue("response_format", out var formatVal)) responseFormat = formatVal.ToString();
             if (ctx.Request.Query.TryGetValue("vad", out var vadVal))
             {
@@ -370,6 +372,7 @@ public static class OpenAiAudioEndpoints
             SampleRate = sampleRate,
             Language = language,
             InitialPrompt = prompt,
+            ExpectedWords = words?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [],
             Task = task,
             Temperature = temperature,
             UseVad = useVad,

@@ -22,7 +22,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         public string Task { get; init; } = "transcribe";
 
         [CommandOption("-m|--model <VARIANT>")]
-        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v2-q4_k.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file).")]
+        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v3-q4_k.gguf); or phonon-2 (default phonon2-q8_0.gguf); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file).")]
         public string Model { get; init; } = "tiny";
 
         [CommandOption("--model-file <PATH>")]
@@ -52,6 +52,10 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         [CommandOption("--speakers-model <PATH>")]
         [Description("The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models.")]
         public string? SpeakersModel { get; init; }
+
+        [CommandOption("--words <WORDS>")]
+        [Description("Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models and phonon-2.")]
+        public string? Words { get; init; }
     }
 
     internal int ExecuteInternal(Settings s, CancellationToken cancellation = default) => Execute(s, cancellation);
@@ -116,20 +120,21 @@ public sealed class SttCommand : Command<SttCommand.Settings>
                 modelTitle = "FunASR Paraformer (ONNX) Speech-to-Text";
             }
         }
-        else if (variant == "parakeet")
+        else if (variant is "parakeet" or "phonon-2")
         {
             string? gguf = s.ModelFile
+                ?? (variant == "phonon-2" ? FindModelsFile(Path.Combine("phonon-2", "phonon2-q8_0.gguf")) ?? FindModelsFile("phonon2-q8_0.gguf") ?? "phonon2-q8_0.gguf" : null)
                 ?? FindModelsFile(Path.Combine("parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v3-q4_k.gguf"))
                 ?? FindModelsFile("parakeet-tdt-0.6b-v3-q4_k.gguf")
                 ?? FindModelsFile(Path.Combine("parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2-q4_k.gguf"))
                 ?? FindModelsFile("parakeet-tdt-0.6b-v2-q4_k.gguf");
             if (gguf is null || !File.Exists(gguf))
             {
-                Console.Error.WriteLine("Error: Parakeet GGUF not found. Pass --model-file <path-to-parakeet-*.gguf> (TDT or CTC).");
+                Console.Error.WriteLine($"Error: {(variant == "phonon-2" ? "Phonon-2" : "Parakeet")} GGUF not found. Pass --model-file <path-to-the-.gguf>{(variant == "phonon-2" ? "" : " (TDT or CTC)")}.");
                 return 1;
             }
             pipeline = OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline.Load(gguf);
-            modelTitle = $"NVIDIA Parakeet ({Path.GetFileNameWithoutExtension(gguf)}) Speech-to-Text";
+            modelTitle = $"{(variant == "phonon-2" ? "Phonon-2" : "NVIDIA Parakeet")} ({Path.GetFileNameWithoutExtension(gguf)}) Speech-to-Text";
         }
         else if (variant == "citrinet")
         {
@@ -244,6 +249,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
                     ? $"\rTranscribing: piece {done} of {total}..."
                     : $"\rTranscribing: token {done} (max {total})...");
             },
+            ExpectedWords = s.Words?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [],
             Cancellation = cancellation
         };
 

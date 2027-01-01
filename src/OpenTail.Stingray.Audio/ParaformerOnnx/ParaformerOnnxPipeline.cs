@@ -85,11 +85,13 @@ public sealed class ParaformerOnnxPipeline : ISpeechToTextPipeline
         if (request.SampleRate != SampleRate)
             pcm16k = AudioResampler.Resample(pcm16k, request.SampleRate, SampleRate);
 
-        var totalDuration = TimeSpan.FromSeconds((double)pcm16k.Length / SampleRate);
+        return Parakeet.ParakeetSplitter.TranscribeInPieces(pcm16k, request, request.Language ?? "zh", TranscribePiece);
+    }
 
+    private (string Text, int[] Tokens) TranscribePiece(float[] pcm16k)
+    {
         var logMel = _melExtractor.ExtractLogMel(pcm16k);
-        if (logMel.Length == 0)
-            return new SpeechToTextResult(string.Empty, request.Language ?? "zh", totalDuration, []);
+        if (logMel.Length == 0) return ("", []);
 
         var spliced = FunAsrRealMelExtractor.ApplyLfr(logMel, _model.LfrWindowSize, _model.LfrWindowShift);
         var normalized = FunAsrRealMelExtractor.ApplyCmvn(spliced, _model.NegMean, _model.InvStdDev);
@@ -103,18 +105,7 @@ public sealed class ParaformerOnnxPipeline : ISpeechToTextPipeline
         var logProbs = _model.Forward(flat, numFrames, featDim);
         var tokenIds = ParaformerOnnxDecoder.GreedyDecode(logProbs, _vocab.EosId);
         string text = _vocab.Convert(tokenIds).Trim();
-
-        var segment = new SpeechSegment
-        {
-            Id = 0,
-            Start = TimeSpan.Zero,
-            End = totalDuration,
-            Text = text,
-            Tokens = [.. tokenIds],
-            Probability = 1.0f,
-        };
-
-        return new SpeechToTextResult(text, request.Language ?? "zh", totalDuration, [segment]);
+        return (text, [.. tokenIds]);
     }
 
     public async IAsyncEnumerable<SpeechSegment> TranscribeStreamAsync(

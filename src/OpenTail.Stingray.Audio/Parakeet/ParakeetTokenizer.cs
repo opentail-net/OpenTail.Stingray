@@ -22,6 +22,9 @@ public sealed class ParakeetTokenizer
 
     public int VocabSize => _vocab.Count;
 
+    /// <summary>The pieces of real text, without special ones such as &lt;unk&gt;.</summary>
+    internal Dictionary<string, int> Pieces => _vocab.Where(piece => !_skipIds.Contains(piece.Value)).ToDictionary(StringComparer.Ordinal);
+
     public ParakeetTokenizer()
     {
         InitializeVocab();

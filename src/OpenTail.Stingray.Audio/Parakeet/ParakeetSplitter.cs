@@ -24,6 +24,30 @@ internal static class ParakeetSplitter
 
     public const int MaxPieceSamples = MaxPieceSeconds * SampleRate;
 
+    /// <summary>
+    /// A recording of any length through a recogniser that hears <see cref="MaxPieceSeconds"/> at a time: one segment for each piece, and all their text. Chinese and Japanese pieces join without a space.
+    /// </summary>
+    public static SpeechToTextResult TranscribeInPieces(float[] pcm16k, SpeechToTextRequest request, string language, Func<float[], (string Text, int[] Tokens)> transcribe)
+    {
+        var pieces = Split(pcm16k);
+        var segments = new List<SpeechSegment>();
+        var all = new System.Text.StringBuilder();
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            request.Cancellation.ThrowIfCancellationRequested();
+            var (start, length) = pieces[i];
+            var (text, tokens) = transcribe(pieces.Count == 1 ? pcm16k : pcm16k.AsSpan(start, length).ToArray());
+            if (text.Length > 0)
+            {
+                if (all.Length > 0 && all[^1] < '\u2E80') all.Append(' ');
+                all.Append(text);
+                segments.Add(new() { Id = segments.Count, Start = TimeSpan.FromSeconds((double)start / SampleRate), End = TimeSpan.FromSeconds((double)(start + length) / SampleRate), Text = text, Tokens = tokens });
+            }
+            if (pieces.Count > 1) request.Progress?.Invoke(i + 1, pieces.Count);
+        }
+        return new(all.ToString(), language, TimeSpan.FromSeconds((double)pcm16k.Length / SampleRate), segments);
+    }
+
     /// <summary>Consecutive (start, length) pieces of 16 kHz audio that cover every sample exactly once.</summary>
     public static List<(int Start, int Length)> Split(ReadOnlySpan<float> pcm)
     {

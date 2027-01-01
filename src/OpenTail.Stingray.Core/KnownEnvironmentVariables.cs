@@ -237,6 +237,8 @@ public static class KnownEnvironmentVariables
         "STINGRAY_TTS_F5TTS_AUX",
         "STINGRAY_TTS_KITTEN",
         "STINGRAY_TTS_KITTEN_AUX",
+        "STINGRAY_TTS_NEUTTS_MINI",
+        "STINGRAY_TTS_NEUTTS_MINI_AUX",
         "STINGRAY_TTS_MAYA1",
         "STINGRAY_TTS_MAYA1_AUX",
         "STINGRAY_TTS_ORPHEUS",

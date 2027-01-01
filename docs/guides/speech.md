@@ -12,8 +12,8 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 
 `-e` picks the engine. The available ones are `kokoro` (default), `piper`, `f5tts`, `chatterbox`,
 `melo`, `cosyvoice`, `parler`, `qwentts`, `fishspeech`, `orpheus`, `mms`, `xtts`, `omnivoice`, `bark`,
-`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs`, `vibevoice`, `zonos`, `supertonic`, `kitten` and
-`maya1`.
+`dia`, `kyutai`, `voxcpm2`, `neutts`, `moss`, `higgs`, `vibevoice`, `zonos`, `supertonic`, `kitten`, `neutts-mini`
+and `maya1`.
 
 | Pick | When | Speed on the reference CPU (shorter is faster) |
 |---|---|---|
@@ -23,6 +23,7 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 | **Supertonic 3** | The quickest at 44.1 kHz: ten ready voices (`-v F1` to `F5`, `M1` to `M5`) from one file of 0.45 GB | About 0.1x |
 | **ZONOS3 Mini** | Natural speech at 44.1 kHz with ten English voices (`-v willow`), a voice it makes up (`-v random`), or a **clone of a voice** from a clip, no transcript needed | About 0.2x |
 | **Kitten TTS Mini** | Eight small English voices (`-v Luna`) from one file, no voice copying | About 0.2x |
+| **NeuTTS Mini 1** | Small, and it can **clone a voice** from a clip and its text; two English speakers of its own (`-v oscar`) | About 0.2x |
 | **NeuTTS 2E** | Nine English speakers with moods (`-v "paul happy"`) | About 0.8x |
 | **Chatterbox** (the original) | **Clone a voice** from about ten seconds, no transcript needed. English, and 22 other languages with `--language de` and the like | About 2x for a few sentences, 3x for a short one |
 | **Chatterbox-Turbo** | More expressive, English, its own voice | About 1x |
@@ -89,27 +90,32 @@ stingray stt -m base --model-file models/ggml-base.bin -i speech.wav -t translat
 stingray stt -m parakeet --model-file models/parakeet-ctc-0.6b-q4_k.gguf -i speech.wav
 stingray setup cohere-transcribe-2-nano        # once, 0.9 GB
 stingray transcribe speech.wav -m cohere-transcribe-2-nano -l en
+stingray transcribe speech.wav -m phonon-2 --words "Zyphra, Siobhan"   # after: stingray setup phonon-2
 ```
 
 Which one makes the fewest mistakes, and how long each takes: the [transcription leaderboard](../4-performance/audio/transcription-leaderboard.md).
 
 `-m` picks the model: Whisper `tiny` (default), `base`, `small`, `medium`, `large-v3`, `turbo`;
-or `parakeet`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
+or `parakeet`, `phonon-2`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
 
 | Pick | When | Speed on the reference CPU |
 |---|---|---|
 | **Parakeet** | Fast transcription: English (v2), 25 European languages (v3) | About 11x faster than real time |
-| **SenseVoice / Paraformer** | Chinese and multilingual, very fast | 9x to 21x faster than real time |
+| **Phonon-2** | English, with **names and terms you expect** (`--words "Zyphra, Siobhan"`) | About 13x faster than real time |
+| **SenseVoice / Paraformer** | Chinese and multilingual, very fast | About 18x and 60x faster than real time |
 | **Cohere Transcribe 2 Nano** | Fewer wrong words than Parakeet v3 and Whisper base in our checks; 14 languages, a time for every word | About 20x faster than real time |
-| **Whisper base / small** | General use, 100 languages | About 2x to 3x faster than real time |
-| **Whisper medium / large-v3** | Best Whisper accuracy | 1.3x and 0.7x of real time (large-v3 is slower than the audio) |
+| **Whisper base / small** | General use, 100 languages | About 33x and 11x faster than real time |
+| **Whisper medium / large-v3** | Best Whisper accuracy | About 4x and 1.5x faster than real time |
 
 Options: `-l` language code, `-t translate` (to English), `--no-timestamps`, `--vad` (Silero voice
 detection to skip silence), `-o file` to save the transcript or subtitles.
 
 Parakeet reads a recording of up to 30 seconds whole. A longer one is cut at quiet places into pieces of at most 30 seconds, so
 memory stays about the same however long it is; the word times are those of the whole recording.
-Cohere Transcribe does the same with pieces of at most 35 seconds.
+Phonon-2, SenseVoice and Paraformer do the same, and Cohere Transcribe with pieces of at most 35 seconds.
+
+**Names and terms:** `--words "Zyphra, Siobhan, merganser"` tells Phonon-2 and Parakeet TDT what to expect (on the server: `hotwords`), up to 25. It decides close
+calls only: in our check of six misheard names it put two right, and nothing else got worse.
 
 **Cohere Transcribe 2 Nano** writes 14 languages (Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean,
 Polish, Portuguese, Spanish, Vietnamese), times every word, and does not translate. Without `-l` it finds the language itself but does

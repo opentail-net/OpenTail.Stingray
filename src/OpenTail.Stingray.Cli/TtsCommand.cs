@@ -16,6 +16,7 @@ using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.QwenTTS;
 using OpenTail.Stingray.Audio.VoxCpm2;
 using OpenTail.Stingray.Audio.NeuTts;
+using OpenTail.Stingray.Audio.NeuTtsMini;
 using OpenTail.Stingray.Audio.MossTts;
 using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
@@ -35,11 +36,11 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
         public string? Text { get; init; }
 
         [CommandOption("-e|--engine <ENGINE>")]
-        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten.")]
+        [Description("TTS engine: kokoro (default), piper, phonon, f5tts, chatterbox, melo, cosyvoice, parler, qwentts, fishspeech, orpheus, mms, xtts, omnivoice, bark, dia, kyutai, voxcpm2, neutts, moss, higgs, vibevoice, zonos, supertonic, maya1, kitten, neutts-mini.")]
         public string Engine { get; init; } = "kokoro";
 
         [CommandOption("-v|--voice <VOICE>")]
-        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice, voxcpm2 and maya1 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For kitten Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki or Leo (default). For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5.")]
+        [Description("Voice preset (e.g. af_heart, af_bella, resemble_default, EN-US, EN-BR, ZH). Default: af_heart for kokoro and default for phonon. For parler, omnivoice, voxcpm2 and maya1 the text is a description of the voice instead. For neutts a speaker, a mood or both (paul happy). For higgs a manner (whispering, elation, speed_slow). For bark en_speaker_0 to en_speaker_9. For kitten Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki or Leo (default). For neutts-mini amelia (default) or oscar. For vibevoice the first speaker's built-in voice, or random. For supertonic F1 to F5 and M1 to M5.")]
         public string? Voice { get; init; }
 
         [CommandOption("-s|--speed <SPEED>")]
@@ -175,6 +176,8 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
     private static readonly ModelSearch Maya1Search = new("Maya1", "a Maya1 .gguf checkpoint", "models/maya1-q4_k_m.gguf",
         ["models/maya1-q4_k_m.gguf", "models/maya1/maya1-q4_k_m.gguf", "models/maya1-q8_0.gguf"]);
 
+    private static readonly ModelSearch NeuTtsMiniSearch = new("NeuTTS Mini 1", "the packed NeuTTS Mini 1 .gguf checkpoint", "models/neutts-mini-1-q8_0.gguf",
+        ["models/neutts-mini-1-q8_0.gguf", "models/neutts-mini-1/neutts-mini-1-q8_0.gguf"]);
     private static readonly ModelSearch KittenSearch = new("Kitten TTS Mini", "the packed Kitten TTS .gguf checkpoint", "models/kitten-tts-mini-0.8-orig.gguf",
         ["models/kitten-tts-mini-0.8-orig.gguf", "models/kitten-tts-mini-0.8/kitten-tts-mini-0.8-orig.gguf"]);
     private static readonly ModelSearch VoxCpm2Search = new("VoxCPM2", "the packed VoxCPM2 .gguf checkpoint", "models/voxcpm2-q8_0.gguf",
@@ -280,6 +283,7 @@ public sealed class TtsCommand : Command<TtsCommand.Settings>
                 "fishspeech" => FishSpeechFullPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(FishSpeechSearch), s.TokenizerPath),
                 "orpheus" => OrpheusPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(OrpheusSearch), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "kitten" => KittenPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(KittenSearch)),
+                "neutts-mini" => NeuTtsMiniPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(NeuTtsMiniSearch)),
                 "maya1" => Maya1Pipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(Maya1Search), allowGpu: allowGpu, allowIntegratedGpu: !s.Backend.Equals("auto", StringComparison.OrdinalIgnoreCase)),
                 "mms" => MmsTtsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(MmsTtsSearch)),
                 "xtts" => XttsPipeline.Load(s.ModelPath ?? ModelPathResolver.Resolve(XttsSearch)),

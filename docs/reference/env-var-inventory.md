@@ -1,7 +1,9 @@
 # `STINGRAY_*` environment-variable inventory — name-complete and classified (re-verified 2026-11-07)
 > **OpenBLAS: never use it. It must not be loaded, run, measured or enabled in OpenTail.Stingray (owner directive 2026-11-25; see CLAUDE.md). The opt-in gate in BlasInterop.cs stays as a guard.**
 
-**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **455** names** (added `STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT`, an experiment of Qwen4 on Vulkan, and `STINGRAY_TTS_MAYA1`, `STINGRAY_TTS_MAYA1_AUX`, `STINGRAY_TTS_KITTEN` and `STINGRAY_TTS_KITTEN_AUX`, the files of Maya1 and Kitten TTS Mini, and `STINGRAY_SMART_TURN_PATH`, the model that hears whether a speaker has finished; all stable).
+**Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` now contains **457** names** (added `STINGRAY_TTS_NEUTTS_MINI` and `STINGRAY_TTS_NEUTTS_MINI_AUX`, the files of NeuTTS Mini 1; both stable).
+
+**Reconciled 2027-01-01 — `KthennEnvironmentVariables.All` then contains **455** names** (added `STINGRAY_Q4E_VULKAN_ROUTED_DEVICE_ACT`, an experiment of Qwen4 on Vulkan, and `STINGRAY_TTS_MAYA1`, `STINGRAY_TTS_MAYA1_AUX`, `STINGRAY_TTS_KITTEN` and `STINGRAY_TTS_KITTEN_AUX`, the files of Maya1 and Kitten TTS Mini, and `STINGRAY_SMART_TURN_PATH`, the model that hears whether a speaker has finished; all stable).
 
 **Reconciled 2027-01-01 — `KnownEnvironmentVariables.All` then contained **449** names** (added `STINGRAY_STT_SPEAKERS`, the model that names the speakers of a recording, `STINGRAY_TTS_ZONOS` and `STINGRAY_TTS_ZONOS_AUX`, the files of ZONOS3 Mini, and `STINGRAY_TTS_SUPERTONIC` and `STINGRAY_TTS_SUPERTONIC_AUX`, those of Supertonic 3; all stable).
 
@@ -678,6 +680,8 @@ dynamically composed names.
 | `STINGRAY_TTS_MAYA1_AUX` | stable | Optional companion file for the `maya1` speech engine, for an engine that takes one; Maya1 looks for `snac-24khz.gguf` beside its model. Added 2027-01-01. |
 | `STINGRAY_TTS_KITTEN` | stable | Checkpoint path for the `kitten` speech engine (Kitten TTS Mini's `kitten-tts-mini-0.8-orig.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
 | `STINGRAY_TTS_KITTEN_AUX` | stable | Optional companion file for the `kitten` speech engine, for an engine that takes one; Kitten TTS Mini has everything in one file. Added 2027-01-01. |
+| `STINGRAY_TTS_NEUTTS_MINI` | stable | Checkpoint path for the `neutts-mini` speech engine (NeuTTS Mini 1's `neutts-mini-1-q8_0.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
+| `STINGRAY_TTS_NEUTTS_MINI_AUX` | stable | Optional companion file for the `neutts-mini` speech engine, for an engine that takes one; NeuTTS Mini 1 has everything in one file. Added 2027-01-01. |
 | `STINGRAY_TTS_ZONOS` | stable | Checkpoint path for the `zonos` speech engine (ZONOS3 Mini's folder, or its `backbone-ptq.gguf`) on `/v1/audio/speech` (plus the CLI `-m` path for the same engine). Unset, a request for it answers 503 `model_not_installed` that names this variable. Added 2027-01-01. |
 | `STINGRAY_TTS_ZONOS_AUX` | stable | Optional companion file for the `zonos` speech engine, for an engine that takes one; ZONOS3 finds its other files beside the first. Added 2027-01-01. |
 | `STINGRAY_TTS_VIBEVOICE_AUX` | stable | Optional companion file for the `vibevoice` speech engine, for an engine that takes one; VibeVoice takes none. Added 2026-12-26. |

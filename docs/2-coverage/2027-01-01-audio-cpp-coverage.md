@@ -19,7 +19,7 @@ Partly ours, counted as lacking: LFM3-Audio (we have LFM3-Omni), Fun-ASR-Nano (c
 
 ## The popular part of the gap
 
-**Since built here (2027-01-01):** Chatterbox (the original), ZONOS3 Mini, Supertonic 3, Nemotron 3 Diarization and Cohere Transcribe 2 Nano ([plan and results](2027-01-01-popular-speech-models-plan.md)). Then Maya1, Kitten TTS Mini 0.8 and Smart Turn v3 ([the easy ports](2027-01-01-easiest-audio-cpp-ports-plan.md)). The rest of this page is the picture before that work.
+**Since built here (2027-01-01):** Chatterbox (the original), ZONOS3 Mini, Supertonic 3, Nemotron 3 Diarization and Cohere Transcribe 2 Nano ([plan and results](2027-01-01-popular-speech-models-plan.md)). Then Maya1, Kitten TTS Mini 0.8, Smart Turn v3, Phonon-2 and NeuTTS Mini 1 ([the easy ports](2027-01-01-easiest-audio-cpp-ports-plan.md)). The rest of this page is the picture before that work.
 
 Downloads are for the last 30 days. Likes are harder to inflate.
 

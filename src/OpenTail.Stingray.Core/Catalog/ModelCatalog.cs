@@ -257,6 +257,20 @@ public static class ModelCatalog
             RunTemplate: "stingray transcribe <audio.wav> -m parakeet-v3",
             Engine: "parakeet"),
 
+        // The sha256 is that of the file the figures below were measured with.
+        new(
+            Id: "phonon-2",
+            Task: "transcribe",
+            Why: "English. As accurate as parakeet-v3 on our recordings or better, and it takes a list of names and terms to spell your way (--words). It does not translate.",
+            Files: [new("cstr/phonon2-GGUF", "3ed3e6ad6e7ce63affffeede37328ff756efaa2f", "phonon2-q8_0.gguf", "a8c4a874195b83604ceb5d87c0e9b5ddf641ef1d5ec2d8e1ca2a040d25b2563a", 674_342_560)],
+            Licence: "CC-BY-4.0 (credit Fermion Research when you pass the model on)",
+            LicenceNeedsConsent: true,
+            Hardware: "about 2 GB RAM, CPU only (measured peak 1.9 GB on an 11-minute recording, 2027-01-01)",
+            Speed: "an 8-minute recording in 37 s and one of 11 minutes in 55 s on a Ryzen 7 5700G CPU (2027-01-01)",
+            Evidence: "docs/STATUS.md, Phonon-2",
+            RunTemplate: "stingray transcribe <audio.wav> -m phonon-2",
+            Engine: "parakeet"),
+
         // The revision is the repo head on 2027-01-01; the checksums are those of the files that the tests ran on.
         new(
             Id: "cohere-transcribe-2-nano",

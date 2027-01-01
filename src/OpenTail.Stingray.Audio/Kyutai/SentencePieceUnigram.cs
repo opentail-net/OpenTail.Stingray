@@ -76,6 +76,9 @@ public sealed class SentencePieceUnigram
         _unkScore = float.IsPositiveInfinity(minNormal) ? -1e6f : minNormal - UnkPenalty;
     }
 
+    /// <summary>A model whose pieces another file holds, without signs for the beginning and the end.</summary>
+    internal static SentencePieceUnigram FromPieces(string[] pieces, float[] scores, int[] types, int unkId) => new(pieces, scores, types, unkId, -1, -1, -1);
+
     /// <summary>Loads a SentencePiece <c>ModelProto</c>. Throws <see cref="NotSupportedException"/> for any configuration outside the supported one.</summary>
     public static SentencePieceUnigram Load(byte[] model)
     {
@@ -174,13 +177,16 @@ public sealed class SentencePieceUnigram
     /// <summary>
     /// Encodes text to piece ids: dummy prefix, spaces escaped to U+2581, then the Viterbi best path. No BOS or EOS is added.
     /// </summary>
-    public int[] Encode(string text)
+    public int[] Encode(string text) => Encode(text, newWord: true);
+
+    /// <param name="newWord">Puts the sign for a new word before the text.</param>
+    internal int[] Encode(string text, bool newWord)
     {
         ArgumentNullException.ThrowIfNull(text);
-        string normalized = " " + text;
+        string normalized = newWord ? " " + text : text;
         normalized = normalized.Replace(' ', WhitespaceSymbol);
         int n = normalized.Length;
-        if (n == 1) return [];   // empty input gives no pieces
+        if (text.Length == 0) return [];
 
         // Lattice nodes sit at character boundaries (never inside a surrogate pair).
         var isBoundary = new bool[n + 1];

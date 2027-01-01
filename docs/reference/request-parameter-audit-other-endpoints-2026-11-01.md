@@ -116,6 +116,7 @@ problem (`'file' is not a valid WAV file`, `temperature must be a number between
 |---|---|
 | `file` / raw body | implemented; **400 when it is not WAV** (was 500) |
 | `language`, `prompt` / `initial_prompt` | implemented, not validated |
+| `hotwords` (comma-separated names and terms, added 2027-01-01) | implemented for `phonon-2` and `parakeet-v3`; other models ignore it |
 | `response_format` | implemented; **400 unless json, text, srt, verbose_json or vtt** (was silently JSON) |
 | `temperature` | implemented; **400 unless a number from 0 to 1** (was silently ignored or unbounded) |
 | `vad` / `use_vad`, `stream` | implemented; **400 unless true or false** (was silently ignored) |

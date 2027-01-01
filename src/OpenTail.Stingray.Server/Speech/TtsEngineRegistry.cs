@@ -18,6 +18,7 @@ using OpenTail.Stingray.Audio.Piper;
 using OpenTail.Stingray.Audio.QwenTTS;
 using OpenTail.Stingray.Audio.VoxCpm2;
 using OpenTail.Stingray.Audio.NeuTts;
+using OpenTail.Stingray.Audio.NeuTtsMini;
 using OpenTail.Stingray.Audio.MossTts;
 using OpenTail.Stingray.Audio.HiggsAudio;
 using OpenTail.Stingray.Audio.VibeVoice;
@@ -64,6 +65,9 @@ public static class TtsEngineCatalog
             "Named voices (tara is the default). Emotion tags such as <laugh> in the text are passed through to the model."),
         "kitten" => new(true, true, false, false, false,
             "English, 24 kHz. Voices: Bella, Jasper, Luna, Bruno, Rosie, Hugo, Kiki and Leo (default)."),
+        "neutts-mini" => new(true, false, true, true, false,
+            "24 kHz. Voices: amelia (default) and oscar speak English; jonas, lena, felix (German), camille, chloe, louis (French), lucia, carmen, diego (Spanish), giulia, marco (Italian), rafael, beatriz (Portuguese). " +
+            "Copies a voice from a recording of up to 20 seconds and its exact text (reference_text).", Language: true),
         "maya1" => new(false, false, true, false, true,
             "English. The voice is made from a description of it (instructions): age, accent, pitch, timbre and pace. Sounds such as <laugh>, <sigh> and <whisper> may stand in the text."),
         "parler" => new(false, false, true, false, true,
@@ -133,6 +137,7 @@ internal sealed class DefaultTtsEngineFactory : ITtsEngineFactory
         "f5tts" => F5TtsPipeline.Load(modelPath, auxiliaryPath),
         "orpheus" => OrpheusPipeline.Load(modelPath),
         "kitten" => KittenPipeline.Load(modelPath),
+        "neutts-mini" => NeuTtsMiniPipeline.Load(modelPath),
         "maya1" => Maya1Pipeline.Load(modelPath),
         "parler" => ParlerFullPipeline.Load(modelPath, auxiliaryPath),
         "fishspeech" => FishSpeechFullPipeline.Load(modelPath, auxiliaryPath),

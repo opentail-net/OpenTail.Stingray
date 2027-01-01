@@ -17,7 +17,12 @@ public class AudioCppPackedTensorSource
     {
         _model = model;
         if (!model.Metadata.TryGetValue("audiocpp.tensor_names", out var namesObj) || namesObj is not object[] names)
-            throw new InvalidDataException("Expected audio.cpp-packed GGUF with an 'audiocpp.tensor_names' metadata array.");
+        {
+            // Names short enough for a GGUF file stand in it as they are.
+            if (!model.Metadata.ContainsKey("audiocpp.tensor_name_format")) throw new InvalidDataException("Expected an audio.cpp-packed GGUF: neither 'audiocpp.tensor_names' nor 'audiocpp.tensor_name_format' is in its metadata.");
+            _byRealName = model.Tensors.ToDictionary(static info => info.Name, StringComparer.Ordinal);
+            return;
+        }
         if (names.Length != model.Tensors.Count)
             throw new InvalidDataException($"audiocpp.tensor_names length ({names.Length}) does not match tensor count ({model.Tensors.Count}).");
 

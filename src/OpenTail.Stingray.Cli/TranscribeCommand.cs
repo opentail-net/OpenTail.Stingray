@@ -20,7 +20,7 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         public string? OutputPath { get; init; }
 
         [CommandOption("-m|--model <ID>")]
-        [Description("Model catalog id: whisper-base (default), parakeet-v3 or cohere-transcribe-2-nano.")]
+        [Description("Model catalog id: whisper-base (default), parakeet-v3, phonon-2 or cohere-transcribe-2-nano.")]
         public string? Model { get; init; }
 
         [CommandOption("--model-file <PATH>")]
@@ -51,6 +51,10 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         [CommandOption("--speakers-model <PATH>")]
         [Description("The model for --speakers, a .gguf file. If omitted, nemotron-3-diarization-bf16.gguf is searched for under ./models.")]
         public string? SpeakersModel { get; init; }
+
+        [CommandOption("--words <WORDS>")]
+        [Description("Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models and phonon-2.")]
+        public string? Words { get; init; }
     }
 
     protected override int Execute(Settings s, CancellationToken cancellation)
@@ -76,7 +80,7 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
         var sttSettings = new SttCommand.Settings
         {
             InputPath = s.InputPath,
-            Model = Path.GetFileName(resolved!.ModelPath).StartsWith("parakeet", StringComparison.OrdinalIgnoreCase) ? "parakeet" : "base",
+            Model = Path.GetFileName(resolved!.ModelPath) is var file && file.StartsWith("parakeet", StringComparison.OrdinalIgnoreCase) ? "parakeet" : file.StartsWith("phonon2", StringComparison.OrdinalIgnoreCase) ? "phonon-2" : "base",
             ModelFile = resolved!.ModelPath,
             OutputPath = s.OutputPath,
             Language = s.Language,
@@ -86,6 +90,7 @@ public sealed class TranscribeCommand : Command<TranscribeCommand.Settings>
             Temperature = s.Temperature,
             Speakers = s.Speakers,
             SpeakersModel = s.SpeakersModel,
+            Words = s.Words,
         };
 
         return new SttCommand().ExecuteInternal(sttSettings, cancellation);

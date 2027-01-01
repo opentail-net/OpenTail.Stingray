@@ -319,10 +319,9 @@ public sealed unsafe class ParakeetLinear : IDisposable
     internal ParakeetLinear(ParakeetWeights w, GgufTensorInfo info, float[]? bias, int outDim, int inDim)
     {
         (OutDim, InDim, _bias) = (outDim, inDim, bias);
-        // Q8_0 (the conv pointwise layers) is also packed as F32: the int8 path has no batched Q8_0 kernel and ran
-        // ~0.2 s slower per 14 s clip (CTC encoder 1.39 s vs 1.19 s, 2026-09-27) for ~290 MB saved; a batched Q8_0
-        // 4-input wrapper measured no gain.
-        if (info.DType is DType.Float32 or DType.Float16 or DType.BFloat16 or DType.Q8_0)
+        if (info.DType == DType.Q8_0 && PackedSgemmF32.CanGemmQuant(DType.Q8_0, inDim))
+            _packed = PackedLinearF32.InQ8(new ReadOnlySpan<byte>(w.Model.GetTensorDataPtr(info), checked((int)(outDim * DTypeInfo.ByteSize(inDim, DType.Q8_0)))), bias, outDim, inDim);
+        else if (info.DType is DType.Float32 or DType.Float16 or DType.BFloat16 or DType.Q8_0)
             _packed = new PackedLinearF32(w.GetTensor(info.Name), bias, outDim, inDim);
         else
         {
