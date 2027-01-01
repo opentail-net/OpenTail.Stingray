@@ -676,6 +676,14 @@ public static unsafe class SimdKernels
                 scratchBytesPerToken = Q8_0ScratchBytes(cols);
                 bytesPerRow = (cols / 32) * 34;
                 return true;
+            case DType.TQ2_0:
+                quantize = QuantizeRowToQ8K;
+                dot8 = null;
+                dot4 = DotTq2_0_Q8K_4In;
+                dot1 = DotTq2_0_Q8K;
+                scratchBytesPerToken = Q8KScratchBytes(cols);
+                bytesPerRow = (cols / 256) * 66;
+                return true;
             default:
                 // Q5_K, Q2_K and Float32 have no int8 dot at all: they fall back to the existing
                 // per-token loop.
@@ -1192,15 +1200,11 @@ public static unsafe class SimdKernels
             case DType.IQ3_S:
                 MatVecIq3S(output, weights, input, rows, cols);
                 break;
-            // DType.TQ2_0 deliberately NOT wired: measured ~0.89-1.19x vs MatVecDequantFallback
-            // (min of 7 trials, rows=17408/cols=5120) — one favorable isolated run, but 3/4 runs
-            // embedded in the full test suite came back <1.0x under realistic system-load noise.
-            // Not a stable, repeatable win, so it's not claimed as one — see docs/05's Backlog C.
-            // The kernel is correct (AVX2-vs-scalar and dequant-cross-check tests both pass) and
-            // MatVecTq2_0 stays callable for future re-measurement, just not dispatched to.
-            // DType.TQ1_0 deliberately not wired either: scalar-only kernel exists as a dequant
-            // cross-check oracle, no AVX2 written (was gated on TQ2_0's result, which didn't pan
-            // out). Both fall through to MatVecDequantFallback via `default`.
+            case DType.TQ2_0:
+                MatVecTq2_0(output, weights, input, rows, cols);
+                break;
+            // DType.TQ1_0 is not wired: only a scalar kernel exists, as a check on the dequantizer. It
+            // falls through to MatVecDequantFallback via `default`.
             // DType.IQ1_S deliberately NOT wired here: measured ~0.80-0.86x vs
             // MatVecDequantFallback (min of 7 trials, rows=17408/cols=5120, 3 stable repeated
             // runs) — consistently slower, not noise. The dequantizer/allowlist admission is the
@@ -6634,70 +6638,122 @@ public static unsafe class SimdKernels
     // ================================================================
     //  TQ2_0 / TQ1_0 · Q8_K Dot Products (Backlog C, docs/4-performance/cpu/05-cpu-architecture-kernel-opportunities.md)
     // ================================================================
-    // Neither format had ANY implementation before this session. Both pair with Q8_K
-    // (ggml_vec_dot_tq{1,2}_0_q8_K), reusing QuantizeRowToQ8K/Q8KScratchBytes — no new
-    // activation-quant infra. Both have exactly ONE scale for the whole 256-element superblock
-    // (no bsums correction, no sub-block scale variation) — simpler than every IQ1 kernel, and
-    // TQ2_0 specifically mirrors Q2_0's already-shipped (~2.1x) 2-bit unpack shape almost exactly.
+    // Weights of three values, 256 to a block with one scale. Both pair with Q8_K inputs (ggml_vec_dot_tq{1,2}_0_q8_K).
 
-    public static void MatVecTq2_0(float* output, byte* weights, float* input, int rows, int cols) =>
-        MatVecQ8KDispatch(output, weights, input, rows, cols, (cols / 256) * 66, &DotTq2_0_Q8K);
+    public static void MatVecTq2_0(float* output, byte* weights, float* input, int rows, int cols)
+    {
+        byte* scratch = stackalloc byte[Q8KScratchBytes(cols)];
+        QuantizeRowToQ8K(input, cols, scratch);
+        int bytesPerRow = cols / 256 * 66;
+        // A row of 1,536 takes some 15 ns, so rows are handed out many at a time, and a small matrix is done sooner by one thread.
+        if ((long)rows * cols < 1 << 19)
+        {
+            for (int r = 0; r < rows; r++) output[r] = DotTq2_0_Q8K(weights + (long)r * bytesPerRow, scratch, cols);
+            return;
+        }
+        const int RowsAtOnce = 32;
+        KernelFor(0, (rows + RowsAtOnce - 1) / RowsAtOnce, block =>
+        {
+            int end = Math.Min(rows, (block + 1) * RowsAtOnce);
+            for (int r = block * RowsAtOnce; r < end; r++) output[r] = DotTq2_0_Q8K(weights + (long)r * bytesPerRow, scratch, cols);
+        });
+    }
 
     public static float DotTq2_0_Q8K(byte* row, byte* scratch, int cols)
     {
-        if (Avx2.IsSupported && Avx.IsSupported)
+        if (Avx2.IsSupported && Fma.IsSupported)
             return DotTq2_0_Q8K_Avx2(row, scratch, cols);
         return DotTq2_0_Q8K_Scalar(row, scratch, cols);
     }
 
     /// <summary>
-    /// Note the byte-index mapping: for a fixed bit-position `l`, this reads 32 DIFFERENT `qs`
-    /// bytes (one per output element, extracting the same 2-bit field from each) — unlike Q2_0,
-    /// where 4 CONSECUTIVE output elements share one byte. So unlike Q1_0/Q2_0's fix, there is no
-    /// "read each byte once, emit N values" batching available here: each of the 64 `qs` bytes
-    /// legitimately gets read once per each of the 4 chunks it contributes a bit-pair to. Measure
-    /// before assuming this costs anything — Q1_0/Q2_0's redundant-read bug was reading the SAME
-    /// byte 4-8x for ONE chunk; this reads each byte once per chunk, 4 chunks total, which is not
-    /// the same shape of waste.
+    /// The stored values are 0, 1 and 2 for -1, 0 and 1. They are multiplied as they are, and the sum of the inputs, which the
+    /// quantizer has already taken, comes off at the end of the block. Each 32 bytes hold four runs of 32 values, two bits apart.
+    /// The eight products of a lane add up to at most 8 * 2 * 3 * 127, so 16 bits are enough for a whole block.
     /// </summary>
     private static float DotTq2_0_Q8K_Avx2(byte* row, byte* scratch, int cols)
     {
         int nb = cols / 256;
-        float* dArr = (float*)scratch;
-        sbyte* qsArr = (sbyte*)(scratch + nb * 4);
-        var accum = Vector256<float>.Zero;
-        sbyte* wbuf = stackalloc sbyte[32];
-
-        for (int i = 0; i < nb; i++)
+        float* scales = (float*)scratch;
+        sbyte* q = (sbyte*)(scratch + nb * 4);
+        short* sums = (short*)(scratch + nb * 260);
+        var mask = Vector256.Create((byte)3);
+        var total = Vector256<float>.Zero;
+        for (int b = 0; b < nb; b++, row += 66, q += 256, sums += 16)
         {
-            byte* blk = row + i * 66;
-            byte* qs = blk;
-            float dW = HalfConv.ToFloat(blk + 64) * dArr[i];
-            sbyte* q8 = qsArr + i * 256;
-
-            var sumiVec = Vector256<int>.Zero;
-            int chunkIdx = 0;
-            for (int j = 0; j < 64; j += 32)
+            var sum = Vector256<short>.Zero;
+            for (int half = 0; half < 2; half++)
             {
-                for (int l = 0; l < 4; l++)
-                {
-                    for (int k = 0; k < 32; k++)
-                        wbuf[k] = (sbyte)(((qs[j + k] >> (l * 2)) & 3) - 1);
-
-                    var wVec = Avx.LoadVector256(wbuf);
-                    var qVec = Avx.LoadVector256((sbyte*)(q8 + chunkIdx * 32));
-                    var ax = Avx2.Abs(wVec);
-                    var sy = Avx2.Sign(qVec, wVec);
-                    var p16 = Avx2.MultiplyAddAdjacent(ax, sy);
-                    sumiVec = Avx2.Add(sumiVec, Avx2.MultiplyAddAdjacent(p16, Vector256.Create((short)1)));
-                    chunkIdx++;
-                }
+                var w = Avx.LoadVector256(row + half * 32).AsUInt16();
+                sbyte* x = q + half * 128;
+                var a = Avx2.Add(Avx2.MultiplyAddAdjacent(Avx2.And(w.AsByte(), mask), Avx.LoadVector256(x)),
+                    Avx2.MultiplyAddAdjacent(Avx2.And(Avx2.ShiftRightLogical(w, 2).AsByte(), mask), Avx.LoadVector256(x + 32)));
+                var c = Avx2.Add(Avx2.MultiplyAddAdjacent(Avx2.And(Avx2.ShiftRightLogical(w, 4).AsByte(), mask), Avx.LoadVector256(x + 64)),
+                    Avx2.MultiplyAddAdjacent(Avx2.And(Avx2.ShiftRightLogical(w, 6).AsByte(), mask), Avx.LoadVector256(x + 96)));
+                sum = Avx2.Add(sum, Avx2.Add(a, c));
             }
-
-            var sumF = Avx.ConvertToVector256Single(sumiVec);
-            accum = Fma.MultiplyAdd(Vector256.Create(dW), sumF, accum);
+            total = AddTernaryBlock(total, sum, sums, HalfConv.ToFloat(row + 64) * scales[b]);
         }
-        return HSum256(accum);
+        return HSum256(total);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> AddTernaryBlock(Vector256<float> total, Vector256<short> sum, short* inputSums, float scale) =>
+        Fma.MultiplyAdd(Vector256.Create(scale),
+            Avx.ConvertToVector256Single(Avx2.MultiplyAddAdjacent(Avx2.Subtract(sum, Avx.LoadVector256(inputSums)), Vector256<short>.One)), total);
+
+    /// <summary>One row against four inputs, the same to the last bit as <see cref="DotTq2_0_Q8K"/> on each. The weights are read and unpacked once.</summary>
+    public static void DotTq2_0_Q8K_4In(byte* row, byte* s0, byte* s1, byte* s2, byte* s3, int cols,
+        out float o0, out float o1, out float o2, out float o3)
+    {
+        if (!Avx2.IsSupported || !Fma.IsSupported)
+        {
+            o0 = DotTq2_0_Q8K_Scalar(row, s0, cols);
+            o1 = DotTq2_0_Q8K_Scalar(row, s1, cols);
+            o2 = DotTq2_0_Q8K_Scalar(row, s2, cols);
+            o3 = DotTq2_0_Q8K_Scalar(row, s3, cols);
+            return;
+        }
+        int nb = cols / 256;
+        int toValues = nb * 4, toSums = nb * 260;
+        var mask = Vector256.Create((byte)3);
+        Vector256<float> t0 = default, t1 = default, t2 = default, t3 = default;
+        for (int b = 0; b < nb; b++, row += 66)
+        {
+            Vector256<short> a0 = default, a1 = default, a2 = default, a3 = default;
+            for (int half = 0; half < 2; half++)
+            {
+                var w = Avx.LoadVector256(row + half * 32).AsUInt16();
+                var w0 = Avx2.And(w.AsByte(), mask);
+                var w1 = Avx2.And(Avx2.ShiftRightLogical(w, 2).AsByte(), mask);
+                var w2 = Avx2.And(Avx2.ShiftRightLogical(w, 4).AsByte(), mask);
+                var w3 = Avx2.And(Avx2.ShiftRightLogical(w, 6).AsByte(), mask);
+                int at = toValues + b * 256 + half * 128;
+                a0 = AddTernaryRuns(a0, w0, w1, w2, w3, (sbyte*)(s0 + at));
+                a1 = AddTernaryRuns(a1, w0, w1, w2, w3, (sbyte*)(s1 + at));
+                a2 = AddTernaryRuns(a2, w0, w1, w2, w3, (sbyte*)(s2 + at));
+                a3 = AddTernaryRuns(a3, w0, w1, w2, w3, (sbyte*)(s3 + at));
+            }
+            float scale = HalfConv.ToFloat(row + 64);
+            int sums = toSums + b * 32;
+            t0 = AddTernaryBlock(t0, a0, (short*)(s0 + sums), scale * ((float*)s0)[b]);
+            t1 = AddTernaryBlock(t1, a1, (short*)(s1 + sums), scale * ((float*)s1)[b]);
+            t2 = AddTernaryBlock(t2, a2, (short*)(s2 + sums), scale * ((float*)s2)[b]);
+            t3 = AddTernaryBlock(t3, a3, (short*)(s3 + sums), scale * ((float*)s3)[b]);
+        }
+        o0 = HSum256(t0);
+        o1 = HSum256(t1);
+        o2 = HSum256(t2);
+        o3 = HSum256(t3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<short> AddTernaryRuns(Vector256<short> sum, Vector256<byte> w0, Vector256<byte> w1, Vector256<byte> w2, Vector256<byte> w3, sbyte* x)
+    {
+        sum = Avx2.Add(sum, Avx2.MultiplyAddAdjacent(w0, Avx.LoadVector256(x)));
+        sum = Avx2.Add(sum, Avx2.MultiplyAddAdjacent(w1, Avx.LoadVector256(x + 32)));
+        sum = Avx2.Add(sum, Avx2.MultiplyAddAdjacent(w2, Avx.LoadVector256(x + 64)));
+        return Avx2.Add(sum, Avx2.MultiplyAddAdjacent(w3, Avx.LoadVector256(x + 96)));
     }
 
     /// <summary>Scalar reference for <see cref="DotTq2_0_Q8K_Avx2"/>; also the non-AVX2 fallback.</summary>
@@ -6736,9 +6792,7 @@ public static unsafe class SimdKernels
     }
 
     /// <summary>
-    /// TQ1_0's dot kernel: SCALAR ONLY, deliberately — see docs/05's Backlog C. AVX2 for this
-    /// format is gated on TQ2_0's real measured result (same "don't build ahead of the evidence"
-    /// call as IQ1_M's). Mirrors ggml_vec_dot_tq1_0_q8_K's base-3 digit-extraction trick exactly
+    /// TQ1_0's dot kernel, scalar only. Mirrors ggml_vec_dot_tq1_0_q8_K's base-3 digit-extraction trick exactly
     /// (see Dequantize.DequantTq1_0's remarks for how <c>(qs[m]*pow3[l]*3)&gt;&gt;8</c> pulls out
     /// one ternary digit without a division) — used here purely as the dequant's independent
     /// cross-check oracle, matching the IQ1_M pattern, plus as a documented, correct (if
@@ -8562,6 +8616,12 @@ public static unsafe class SimdKernels
             sbyte* qs = qsArr + b * 256;
             short* bsums = bsumsArr + b * 16;
 
+            if (Avx2.IsSupported)
+            {
+                dArr[b] = QuantizeBlockToQ8K(x, qs, bsums);
+                continue;
+            }
+
             float max = 0f, amax = 0f;
             for (int j = 0; j < 256; j++)
             {
@@ -8592,6 +8652,45 @@ public static unsafe class SimdKernels
             }
             dArr[b] = 1.0f / iscale;
         }
+    }
+
+    /// <summary>One block of <see cref="QuantizeRowToQ8K"/>, with the same bits; returns its scale.</summary>
+    private static float QuantizeBlockToQ8K(float* x, sbyte* qs, short* bsums)
+    {
+        var size = Vector256.Create(0x7FFFFFFF).AsSingle();
+        var most = Vector256<float>.Zero;
+        for (int j = 0; j < 256; j += 8) most = Avx.Max(Avx.And(Avx.LoadVector256(x + j), size), most);
+        var half = Sse.Max(most.GetLower(), most.GetUpper());
+        half = Sse.Max(half, Sse.MoveHighToLow(half, half));
+        float amax = Sse.MaxScalar(half, Sse.Shuffle(half, half, 1)).ToScalar();
+        if (amax == 0f)
+        {
+            new Span<sbyte>(qs, 256).Clear();
+            new Span<short>(bsums, 16).Clear();
+            return 0f;
+        }
+        // The first of the largest values gives the sign.
+        var largest = Vector256.Create(amax);
+        int first = 0, found;
+        while ((found = Avx.MoveMask(Avx.CompareEqual(Avx.And(Avx.LoadVector256(x + first), size), largest))) == 0) first += 8;
+        float iscale = -127.0f / x[first + System.Numerics.BitOperations.TrailingZeroCount(found)];
+
+        var scale = Vector256.Create(iscale);
+        var order = Vector256.Create(0, 4, 1, 5, 2, 6, 3, 7);
+        var shift = Vector256.Create((byte)0x80); // makes them unsigned, for the instruction that adds eight bytes
+        for (int j = 0; j < 256; j += 32)
+        {
+            var low = Avx2.PackSignedSaturate(Rounded(x + j), Rounded(x + j + 8));
+            var high = Avx2.PackSignedSaturate(Rounded(x + j + 16), Rounded(x + j + 24));
+            var values = Avx2.PermuteVar8x32(Avx2.PackSignedSaturate(low, high).AsInt32(), order).AsSByte();
+            values.Store(qs + j);
+            var sums = Avx2.SumAbsoluteDifferences(Avx2.Xor(values.AsByte(), shift), Vector256<byte>.Zero);
+            bsums[j / 16] = (short)(sums.GetElement(0) + sums.GetElement(4) - 16 * 128);
+            bsums[j / 16 + 1] = (short)(sums.GetElement(8) + sums.GetElement(12) - 16 * 128);
+        }
+        return 1.0f / iscale;
+
+        Vector256<int> Rounded(float* from) => Avx.ConvertToVector256Int32(Avx.Multiply(scale, Avx.LoadVector256(from)));
     }
 
     /// <summary>

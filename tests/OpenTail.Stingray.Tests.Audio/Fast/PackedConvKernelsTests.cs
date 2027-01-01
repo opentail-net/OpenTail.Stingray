@@ -84,9 +84,7 @@ public sealed class PackedConvKernelsTests
         var input = Rows(inCh, frames, rng);
         var up = Weight(inCh, outCh, 2 * stride, rng);
         var conv = Weight(outCh, inCh, kernel, rng);
-        var depth = Rows(inCh, kernel, rng);
         var bias = Row(outCh, rng);
-        var depthBias = Row(inCh, rng);
 
         float[][] Whole(Func<float[][], float[][]> run) => run(input);
         float[][] Chunked(Func<float[][], float[][]> run)
@@ -95,11 +93,9 @@ public sealed class PackedConvKernelsTests
             return [.. Enumerable.Range(0, parts[0].Length).Select(c => parts.SelectMany(p => p[c]).ToArray())];
         }
 
-        float[][]? a = null, b = null, c = null, d = null, e = null, f = null;
+        float[][]? a = null, b = null, e = null, f = null;
         Near(Whole(x => VibeVoiceConvNeXtBlock.SConv1dStreaming(x, conv, bias, 1, ref a)),
             Chunked(x => VibeVoiceConvNeXtBlock.SConv1dStreaming(x, conv, bias, 1, ref b)));
-        Near(Whole(x => VibeVoiceConvNeXtBlock.SConvDepthwise1dStreaming(x, depth, depthBias, 1, ref c)),
-            Chunked(x => VibeVoiceConvNeXtBlock.SConvDepthwise1dStreaming(x, depth, depthBias, 1, ref d)));
         Near(Whole(x => VibeVoiceConvNeXtBlock.SConvTranspose1dStreaming(x, up, bias, stride, ref e)),
             Chunked(x => VibeVoiceConvNeXtBlock.SConvTranspose1dStreaming(x, up, bias, stride, ref f)));
     }

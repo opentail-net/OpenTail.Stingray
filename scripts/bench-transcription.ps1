@@ -58,6 +58,8 @@ $table = @(
     @("cohere-2-nano", "cohere", "cohere-transcribe-2-nano/model.safetensors", "audio", "cohere-transcribe-2-nano/cohere-transcribe-2.0-nano-bf16.gguf", "cohere_asr2"),
     @("cohere-2", "cohere", "cohere-transcribe-2/model.safetensors", "audio", "cohere-transcribe-2", "cohere_asr2"),
     @("voxtral-mini-realtime", "voxtral", "voxtral-mini-realtime", "audio", "voxtral-mini-realtime", "voxtral_realtime"),
+    @("vibevoice-streaming-1.5b", "vibevoice", "vibevoice-asr-streaming-1.5b/vibevoice-asr-streaming-1.5b-q8_0.gguf", "audio", "", "vibevoice_asr"),
+    @("vibevoice-bitnet", "vibevoice-bitnet", "vibevoice-asr-bitnet/vibevoice-asr-bitnet-both-q5.gguf", "crisp"),
     @("sensevoice-small", "sensevoice", "sensevoice-small.int8.onnx", ""),
     @("paraformer-zh-small", "paraformer", "paraformer-zh-small.int8.onnx", "")
 )

@@ -1,15 +1,7 @@
 
 namespace OpenTail.Stingray.Tests.ForwardPass.Fast;
 
-/// <summary>
-/// Correctness and timing for the TQ2_0/TQ1_0 ternary formats added 2026-08-28
-/// (docs/4-performance/cpu/05-cpu-architecture-kernel-opportunities.md, Backlog C). Neither format had any
-/// implementation before this session. TQ2_0 got a full AVX2 kernel (mirrors Q2_0's already-shipped
-/// shape); TQ1_0 is deliberately scalar-only for now (its base-3 digit-extraction packing is novel
-/// in this codebase and AVX2 is gated on TQ2_0's real result), so it's verified the same way
-/// IQ1_M was: dequantizer cross-checked against the int-domain dot kernel, no AVX2-vs-scalar
-/// comparison to lean on.
-/// </summary>
+/// <summary>The weights of three values, TQ2_0 and TQ1_0: the kernels against the plain loops and the dequantizer, and the speed of TQ2_0's. TQ1_0 has only a plain loop.</summary>
 public sealed unsafe class SimdKernelsTqTests
 {
     private static ushort HalfToUshort(Half h) => BitConverter.HalfToUInt16Bits(h);
@@ -190,14 +182,40 @@ public sealed unsafe class SimdKernelsTqTests
         }
     }
 
-    /// <summary>
-    /// Real before/after timing for TQ2_0, min of 7 interleaved trials, same shape as the other
-    /// Backlog B/C benchmarks. Measured result is NOT a stable win (one isolated run showed 1.19x,
-    /// but 3/4 runs embedded in the full test suite under realistic system-load noise came back
-    /// 0.89-0.98x) — so TQ2_0 is deliberately NOT wired into SimdKernels.MatVec's dispatch switch
-    /// (see the comment there and docs/05's Backlog C). This test only reports the number; it does
-    /// not assert a win, matching the Q5_0/Q5_1/IQ1_S precedent in the sibling test files.
-    /// </summary>
+    /// <summary>A prompt's tokens, read several at a time, give the bits of one token after the other, and so does a matrix small enough for one thread.</summary>
+    [Theory]
+    [InlineData(300, 256, 1)]
+    [InlineData(40, 1536, 3)]
+    [InlineData(700, 1536, 7)]
+    [InlineData(70, 8960, 30)]
+    public void Tq2_0_SeveralTokens_AreTheBitsOfOneAfterTheOther(int rows, int cols, int tokens)
+    {
+        var rng = new Random(rows + cols + tokens);
+        byte[] weights = BuildTq2_0Matrix(rows, cols, rng);
+        var input = new float[tokens * cols];
+        for (int i = 0; i < input.Length; i++) input[i] = (float)(rng.NextDouble() * 2 - 1);
+        var together = new float[tokens * rows];
+        var single = new float[tokens * rows];
+        var plain = new float[tokens * rows];
+        var scratch = new byte[SimdKernels.Q8KScratchBytes(cols)];
+
+        fixed (byte* w = weights, s = scratch)
+        fixed (float* x = input, a = together, b = single)
+        {
+            Assert.True(SimdKernels.TryMatMulBatchedQ8(a, w, x, tokens, rows, cols, DType.TQ2_0));
+            for (int t = 0; t < tokens; t++)
+            {
+                SimdKernels.MatVec(b + t * rows, w, x + t * cols, rows, cols, DType.TQ2_0);
+                SimdKernels.QuantizeRowToQ8K(x + t * cols, cols, s);
+                for (int r = 0; r < rows; r++) plain[t * rows + r] = SimdKernels.DotTq2_0_Q8K_Scalar(w + r * (cols / 256 * 66), s, cols);
+            }
+        }
+
+        Assert.Equal(single, together);
+        for (int i = 0; i < plain.Length; i++) Assert.Equal(plain[i], single[i], 1e-3f * (1 + Math.Abs(plain[i])));
+    }
+
+    /// <summary>TQ2_0's kernel against unpacking every row to float: the best of seven runs in turn. It only reports.</summary>
     [Fact]
     public void Tq2_0_FastKernel_TimingReport()
     {

@@ -16,15 +16,17 @@ One recording of each of the 40 readers of LibriSpeech test-clean, joined: 483 s
 | 4 | Parakeet CTC 0.6B | 4 bits | 1.6% (20) | 2.0% (24) | 47.2 s | 101.9 s | **ours, 2.2 times** | CrispASR |
 | 5 | Cohere Transcribe 2 Nano | 16 bits | 1.7% (21) | 1.7% (21) | 24.5 s | 31.4 s | **ours, 1.3 times** | audio.cpp |
 | 6 | Whisper large-v3 | 16 bits | 1.8% (22) | 118.8% (1456) | 311.1 s | 860.3 s | **ours, 2.8 times** | CrispASR |
-| 7 | SenseVoice Small | 8 bits | 3.4% (42) | - | 26.3 s | - | - | none here |
-| 8 | Whisper medium | 16 bits | 3.7% (45) | 2.4% (30) | 115.9 s | 311.2 s | **ours, 2.7 times** | CrispASR |
-| 9 | Whisper small | 16 bits | 3.8% (46) | 3.6% (44) | 48.0 s | 91.7 s | **ours, 1.9 times** | CrispASR |
-| 10 | Conformer-CTC Small | 32 bits | 3.8% (47) | 3.9% (48) | 10.0 s | 11.4 s | level | audio.cpp |
-| 11 | Whisper base | 16 bits | 5.3% (65) | 5.1% (63) | 14.1 s | 26.1 s | **ours, 1.9 times** | CrispASR |
-| 12 | Parakeet TDT 0.6B v3 | 4 bits | 6.2% (76) | 7.6% (93) | 26.0 s | 75.1 s | **ours, 2.9 times** | CrispASR |
-| 13 | Citrinet 256 | 8 bits | 7.1% (87) | 7.1% (87) | 1.3 s | 5.2 s | **ours, 4.0 times** | audio.cpp |
-| 14 | Whisper tiny | 16 bits | 7.3% (89) | 10.2% (125) | 8.4 s | 13.6 s | **ours, 1.6 times** | CrispASR |
-| 15 | Paraformer zh small | 8 bits | 25.0% (307) | - | 8.0 s | - | - | none here |
+| 7 | VibeVoice ASR BitNet 1.5B | weights of three values | 2.0% (25) | - | 125.8 s | - | - | CrispASR |
+| 8 | VibeVoice ASR Streaming 1.5B | 8 bits | 2.9% (36) | - | 266.1 s | - | - | audio.cpp |
+| 9 | SenseVoice Small | 8 bits | 3.4% (42) | - | 26.3 s | - | - | none here |
+| 10 | Whisper medium | 16 bits | 3.7% (45) | 2.4% (30) | 115.9 s | 311.2 s | **ours, 2.7 times** | CrispASR |
+| 11 | Whisper small | 16 bits | 3.8% (46) | 3.6% (44) | 48.0 s | 91.7 s | **ours, 1.9 times** | CrispASR |
+| 12 | Conformer-CTC Small | 32 bits | 3.8% (47) | 3.9% (48) | 10.0 s | 11.4 s | level | audio.cpp |
+| 13 | Whisper base | 16 bits | 5.3% (65) | 5.1% (63) | 14.1 s | 26.1 s | **ours, 1.9 times** | CrispASR |
+| 14 | Parakeet TDT 0.6B v3 | 4 bits | 6.2% (76) | 7.6% (93) | 26.0 s | 75.1 s | **ours, 2.9 times** | CrispASR |
+| 15 | Citrinet 256 | 8 bits | 7.1% (87) | 7.1% (87) | 1.3 s | 5.2 s | **ours, 4.0 times** | audio.cpp |
+| 16 | Whisper tiny | 16 bits | 7.3% (89) | 10.2% (125) | 8.4 s | 13.6 s | **ours, 1.6 times** | CrispASR |
+| 17 | Paraformer zh small | 8 bits | 25.0% (307) | - | 8.0 s | - | - | none here |
 
 ## A harder one: six people in a meeting
 
@@ -32,9 +34,11 @@ One recording of each of the 40 readers of LibriSpeech test-clean, joined: 483 s
 
 | Model | Words off, ours | Words off, C++ | Left out, ours and C++ | Time, ours | Time, C++ | Memory, ours | Memory, C++ |
 |---|---|---|---|---|---|---|---|
+| VibeVoice ASR Streaming 1.5B | 2.3% (45) | - | 32 and - | 410.1 s | - | 6.9 GB | - |
 | Cohere Transcribe 2 Nano | 2.4% (48) | 2.4% (48) | 41 and 41 | 31.6 s | 43.8 s | 1.7 GB | 1.4 GB |
 | Cohere Transcribe 2 (2B) | 2.6% (52) | - | 49 and - | 131.3 s | - | 6.1 GB | - |
 | Parakeet TDT 0.6B v3 | 3.6% (71) | 3.0% (60) | 58 and 48 | 34.4 s | 75.3 s | 1.6 GB | 1.8 GB |
+| VibeVoice ASR BitNet 1.5B | 3.8% (76) | - | 65 and - | 173.0 s | - | 3.3 GB | - |
 | Whisper small | 4.0% (80) | 4.5% (89) | 70 and 67 | 58.2 s | 123.0 s | 1.5 GB | 0.8 GB |
 | Phonon-2 | 4.6% (92) | 3.8% (76) | 70 and 62 | 54.6 s | 105.5 s | 1.9 GB | 2.1 GB |
 | Whisper large-v3 | 5.0% (100) | 23.4% (466) | 95 and 48 | 425.9 s | 1365.4 s | 6.0 GB | 4.0 GB |
@@ -65,6 +69,8 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | Conformer-CTC Small | 0.05 GB | English | - | 30 s, cut at quiet places | small letters only | each word | no | no |
 | SenseVoice Small | 0.24 GB | Chinese, English, Japanese, Korean, Cantonese | named, or found and said | 30 s, cut at quiet places | small letters only | each piece | no | no |
 | Paraformer zh small | 0.08 GB | Chinese, some English | - | 30 s, cut at quiet places | no punctuation | each piece | no | no |
+| VibeVoice ASR Streaming 1.5B | 3.3 GB | 10 (only English checked) | found by itself | everything: 3.5 s at a time, and it remembers up to about 40 minutes | capitals and punctuation, **and who speaks** | each 2.9 s | no | no |
+| VibeVoice ASR BitNet 1.5B | 1.2 GB | English (others not checked) | found by itself | 60 s, cut at quiet places | capitals and punctuation | each piece | no | no |
 | Voxtral Mini 4B Realtime | 8.9 GB | 13 | found by itself | everything at once | capitals and punctuation | none | no | no |
 
 - **Speaker names** (`--speakers`, and `speakers=true` on the server) work with every model that gives times; word times place them best.
@@ -79,6 +85,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | A language that Cohere does not know, or a translation into English | Whisper small or larger |
 | One of 25 European languages without naming it | Parakeet TDT v3 |
 | English with names or terms you know beforehand | Phonon-2 with `--words` |
+| Who said what, without a second model | VibeVoice ASR Streaming: fewest mistakes on the meeting too, but slow (1.6 to 1.8 times as fast as the speech) and large in memory |
 | As quick as possible, mistakes allowed | Citrinet 256: eight minutes in 1.3 s |
 
 ## What the board shows
@@ -90,6 +97,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 - [x] **SenseVoice and Paraformer read a recording of any length in one go** and lost most of it: 182 and 1,113 words off on the readers, 1,446 and 1,682 on the meeting. Cut at quiet places since later on 2027-01-01; the tables show the result.
 - [ ] **Parakeet v2 leaves out more of the meeting than CrispASR**: 153 words against 49.
 - **Whisper large-v3 in CrispASR repeats itself** on the readers, 1,392 words too many; ours does not.
+- **VibeVoice BitNet is for short pieces:** given two minutes at once it ends early, so we give it 60 s at a time.
 - CrispASR wrote no text with the 2B of Cohere, and audio.cpp none with Phonon-2 on recordings of this length ("Conformer position limit exceeded").
 
 ## Not on the board yet
@@ -97,8 +105,9 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | Model | Why |
 |---|---|
 | Voxtral Mini 4B Realtime | runs (`stt -m voxtral`), about two seconds of work for one of sound: 30 to 40 minutes for both recordings, to be measured |
-| Qwen3-ASR 0.6B, Nemotron 3.5 ASR, VibeVoice ASR | work in the library and its tests ([status](../../STATUS.md)), but have no command and are not on the server |
+| Qwen3-ASR 0.6B, Nemotron 3.5 ASR | work in the library and its tests ([status](../../STATUS.md)), but have no command and are not on the server |
 | Wav2Vec2, Fun-ASR-Nano | the same; Fun-ASR-Nano has no status row either |
+| VibeVoice ASR 7B | runs (`stt -m vibevoice`), slower than the speech itself (30 s in 45 s) |
 | Whisper large-v3-turbo | its file is not on this machine |
 
 ## Coming and going
@@ -108,6 +117,7 @@ Every model takes a WAV file; other sample rates are turned into 16 kHz and ster
 | 2027-01-01 | The board begins. New: Cohere Transcribe 2 Nano. The 2B was checked as well: 28 of the makers' 28 texts and 941 of 942 word times (one is off by 0.09 s), with the same code |
 | 2027-01-01 | New: Phonon-2, with a list of names and terms to expect. Measured for the first time: Whisper medium and large-v3, Parakeet TDT v2 and CTC, Cohere 2B, SenseVoice, Paraformer. Citrinet measured again after its speed-up |
 | 2027-01-01 | New: NVIDIA Conformer-CTC Small, read from NVIDIA's own file. As good as in audio.cpp (47 and 163 words off against 48 and 158); ours takes 0.9 GB of memory, audio.cpp 0.33 GB |
+| 2027-01-01 | New: VibeVoice ASR Streaming 1.5B, the best of all on the meeting, and VibeVoice ASR BitNet 1.5B. Ours only; their C++ times can wait (owner). BitNet was first given the eleven minutes of the meeting at once, wrote seven sentences and ended (1,899 words off). In pieces of 120 s: 1,264 off; of 60 s: 76; of 30 s, as CrispASR cuts: 109, and on the readers 39 against 25 |
 
 ## How it is measured
 

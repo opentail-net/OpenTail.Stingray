@@ -53,32 +53,19 @@ public sealed class VibeVoiceTtsWeights : IDisposable
 
         HiddenSize = Int(language, "hidden_size");
         MaxPositions = Int(language, "max_position_embeddings");
-        int heads = Int(language, "num_attention_heads");
-        Language = new VibeVoiceLlmTensorSource(_source, Int(language, "num_hidden_layers"), HiddenSize, heads, Int(language, "num_key_value_heads"), HiddenSize / heads,
-            Int(language, "intermediate_size"), Int(language, "vocab_size"), Float(language, "rope_theta"), Float(language, "rms_norm_eps"), ControlTokens);
+        Language = VibeVoiceLlmTensorSource.Read(_source, language, ControlTokens);
 
         NoiseSchedule = Int(noise, "ddpm_num_steps");
         NoiseModel = VibeVoiceDiffusionHeadWeights.Load(HiddenSize, Int(noise, "latent_size"), Int(noise, "head_layers"), Float(noise, "head_ffn_ratio"), Float(noise, "rms_norm_eps"), _source.GetTensor, _source.GetMatrix);
 
-        _acoustic = Tokenizer(root.GetProperty("acoustic_tokenizer_config"));
-        var semantic = Tokenizer(root.GetProperty("semantic_tokenizer_config"));
+        _acoustic = VibeVoiceTokenizerConfig.Read(root.GetProperty("acoustic_tokenizer_config"));
+        var semantic = VibeVoiceTokenizerConfig.Read(root.GetProperty("semantic_tokenizer_config"));
         Decoder = VibeVoiceTokenizerDecoderWeights.Load(_acoustic, _acoustic.EncoderNFilters, _acoustic.EncoderRatios, [.. _acoustic.EncoderDepths.Reverse()], "model.acoustic_tokenizer.decoder", _source.GetTensor, _source.GetMatrix);
         SemanticEncoder = VibeVoiceTokenizerEncoderWeights.Load(semantic, "model.semantic_tokenizer.encoder", _source.GetTensor, _source.GetMatrix);
         AcousticConnector = VibeVoiceConnectorWeights.Load("model.acoustic_connector", _acoustic.VaeDim, HiddenSize, _source.GetTensor);
         SemanticConnector = VibeVoiceConnectorWeights.Load("model.semantic_connector", semantic.VaeDim, HiddenSize, _source.GetTensor);
         ScalingFactor = _source.GetTensor("model.speech_scaling_factor")[0];
         BiasFactor = _source.GetTensor("model.speech_bias_factor")[0];
-
-        VibeVoiceTokenizerConfig Tokenizer(JsonElement of) => new()
-        {
-            Channels = Int(of, "channels"),
-            VaeDim = Int(of, "vae_dim"),
-            EncoderNFilters = Int(of, "encoder_n_filters"),
-            EncoderRatios = [.. of.GetProperty("encoder_ratios").EnumerateArray().Select(ratio => ratio.GetInt32())],
-            EncoderDepths = [.. of.GetProperty("encoder_depths").GetString()!.Split('-').Select(int.Parse)],
-            DisableLastNorm = of.GetProperty("disable_last_norm").GetBoolean(),
-            LayerNormEps = Float(of, "layernorm_eps"),
-        };
     }
 
     /// <summary>The embedding of one text token.</summary>

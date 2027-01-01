@@ -177,6 +177,9 @@ flaky before it. Apply the same convention to any future perf test added to this
 
 ## Backlog C — TQ1_0/TQ2_0 ternary formats (2026-08-28, done)
 
+> **Later (2027-01-01): `TQ2_0` has a fast kernel after all, and it is on.** The one below unpacked each value in a scalar loop, which ate the gain. The new one works on the 2-bit values
+> with byte operations and takes four inputs at a time: 0.58 ms against 10.4 ms for unpacking (17.9x, `SimdKernelsTqTests`), and a token of VibeVoice ASR BitNet takes 18 to 20 ms instead of 210.
+
 Found by surveying `examples/ggml/` for further coverage after backlogs A/B closed. Neither format
 has *any* implementation in this codebase — no dequantizer, no admission, nothing — unlike the
 Q8_K-paired IQ family, which at least had some formats partially done before this session. Both

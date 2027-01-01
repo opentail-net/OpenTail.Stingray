@@ -22,7 +22,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         public string Task { get; init; } = "transcribe";
 
         [CommandOption("-m|--model <VARIANT>")]
-        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v3-q4_k.gguf); or phonon-2 (default phonon2-q8_0.gguf); or conformer-ctc (NVIDIA's own .nemo file, default stt_en_conformer_ctc_small.nemo); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file).")]
+        [Description("Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v3-q4_k.gguf); or phonon-2 (default phonon2-q8_0.gguf); or conformer-ctc (NVIDIA's own .nemo file, default stt_en_conformer_ctc_small.nemo); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or vibevoice (says who speaks; default vibevoice-asr-streaming-1.5b-q8_0.gguf) or vibevoice-bitnet (default vibevoice-asr-bitnet-both-q5.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file).")]
         public string Model { get; init; } = "tiny";
 
         [CommandOption("--model-file <PATH>")]
@@ -54,7 +54,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
         public string? SpeakersModel { get; init; }
 
         [CommandOption("--words <WORDS>")]
-        [Description("Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models and phonon-2.")]
+        [Description("Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models, phonon-2 and vibevoice.")]
         public string? Words { get; init; }
     }
 
@@ -141,6 +141,20 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             }
             pipeline = OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline.Load(gguf);
             modelTitle = $"{title} ({Path.GetFileNameWithoutExtension(gguf)}) Speech-to-Text";
+        }
+        else if (variant is "vibevoice" or "vibevoice-bitnet")
+        {
+            var (folder, file) = variant == "vibevoice"
+                ? ("vibevoice-asr-streaming-1.5b", "vibevoice-asr-streaming-1.5b-q8_0.gguf")
+                : ("vibevoice-asr-bitnet", "vibevoice-asr-bitnet-both-q5.gguf");
+            string? gguf = s.ModelFile ?? FindModelsFile(Path.Combine(folder, file)) ?? FindModelsFile(file);
+            if (gguf is null || !File.Exists(gguf))
+            {
+                Console.Error.WriteLine($"Error: VibeVoice ASR model not found. Pass --model-file <path-to-{file}>.");
+                return 1;
+            }
+            pipeline = OpenTail.Stingray.Audio.VibeVoice.VibeVoiceAsrPipeline.Load(gguf);
+            modelTitle = $"{pipeline.Architecture} ({Path.GetFileNameWithoutExtension(gguf)}) Speech-to-Text";
         }
         else if (variant == "citrinet")
         {
@@ -251,7 +265,7 @@ public sealed class SttCommand : Command<SttCommand.Settings>
             Temperature = s.Temperature,
             Progress = (done, total) =>
             {
-                Console.Write(pipeline is OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline or CohereTranscribePipeline
+                Console.Write(pipeline is OpenTail.Stingray.Audio.Parakeet.ParakeetPipeline or CohereTranscribePipeline or OpenTail.Stingray.Audio.VibeVoice.VibeVoiceAsrPipeline
                     ? $"\rTranscribing: piece {done} of {total}..."
                     : $"\rTranscribing: token {done} (max {total})...");
             },

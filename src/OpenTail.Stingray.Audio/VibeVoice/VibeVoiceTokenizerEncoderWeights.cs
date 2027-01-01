@@ -18,6 +18,23 @@ public sealed class VibeVoiceTokenizerConfig
     /// reparameterization scale, see <see cref="VibeVoiceAcousticLatentSampler"/>); unused by the
     /// semantic tokenizer.</summary>
     public float FixStd { get; init; }
+
+    /// <summary>One of the two tokenizers in a checkpoint's <c>config.json</c>.</summary>
+    internal static VibeVoiceTokenizerConfig Read(JsonElement of)
+    {
+        int Int(string name) => of.GetProperty(name).GetInt32();
+        return new()
+        {
+            Channels = Int("channels"),
+            VaeDim = Int("vae_dim"),
+            EncoderNFilters = Int("encoder_n_filters"),
+            EncoderRatios = [.. of.GetProperty("encoder_ratios").EnumerateArray().Select(ratio => ratio.GetInt32())],
+            EncoderDepths = [.. of.GetProperty("encoder_depths").GetString()!.Split('-').Select(int.Parse)],
+            DisableLastNorm = of.GetProperty("disable_last_norm").GetBoolean(),
+            LayerNormEps = of.GetProperty("layernorm_eps").GetSingle(),
+            FixStd = of.TryGetProperty("fix_std", out var std) ? std.GetSingle() : 0,
+        };
+    }
 }
 
 /// <summary>One VibeVoice tokenizer encoder's real weights (acoustic OR semantic -- same
@@ -79,20 +96,7 @@ public sealed class VibeVoiceTokenizerEncoderWeights
             var blocks = new VibeVoiceConvNeXtBlockWeights[depth];
             for (int block = 0; block < depth; block++)
             {
-                string bp = $"{prefix}.stages.{stage}.{block}";
-                blocks[block] = new VibeVoiceConvNeXtBlockWeights
-                {
-                    NormWeight = get($"{bp}.norm.weight"),
-                    MixerWeight = LoadDepthwiseConv1dWeight(get, $"{bp}.mixer.conv.conv.conv", channels, kernelSize),
-                    MixerBias = get($"{bp}.mixer.conv.conv.conv.bias"),
-                    Gamma = get($"{bp}.gamma"),
-                    FfnNormWeight = get($"{bp}.ffn_norm.weight"),
-                    FfnLinear1Weight = matrix($"{bp}.ffn.linear1.weight", 4 * channels, channels),
-                    FfnLinear1Bias = get($"{bp}.ffn.linear1.bias"),
-                    FfnLinear2Weight = matrix($"{bp}.ffn.linear2.weight", channels, 4 * channels),
-                    FfnLinear2Bias = get($"{bp}.ffn.linear2.bias"),
-                    FfnGamma = get($"{bp}.ffn_gamma"),
-                };
+                blocks[block] = VibeVoiceConvNeXtBlockWeights.Load($"{prefix}.stages.{stage}.{block}", channels, get, matrix);
             }
             stages[stage] = blocks;
         }
@@ -128,19 +132,6 @@ public sealed class VibeVoiceTokenizerEncoderWeights
                 Array.Copy(flat, (oc * inCh + ic) * kernel, row, 0, kernel);
                 w[oc][ic] = row;
             }
-        }
-        return w;
-    }
-
-    private static float[][] LoadDepthwiseConv1dWeight(Func<string, float[]> get, string prefix, int channels, int kernel)
-    {
-        var flat = get($"{prefix}.weight"); // [channels, 1, kernel] row-major
-        var w = new float[channels][];
-        for (int c = 0; c < channels; c++)
-        {
-            var row = new float[kernel];
-            Array.Copy(flat, c * kernel, row, 0, kernel);
-            w[c] = row;
         }
         return w;
     }

@@ -109,6 +109,26 @@ public sealed unsafe class Q8ActivationQuantizationTests
     }
 
     [Fact]
+    public void Q8K_IsGgmlsBitForBit()
+    {
+        var rng = new Random(3);
+        for (int r = 0; r < 40; r++)
+        {
+            float[] x = OutlierRow(rng, 5 * BlockSize, 30, outliers: r % 4);
+            if (r % 2 == 0) for (int i = 0; i < BlockSize; i++) x[i] = MathF.Round(x[i] * 2) / 2; // halves, and several largest values of either sign
+            Array.Clear(x, BlockSize, BlockSize);
+            GgmlQ8K(x, out var d, out var qs);
+
+            var scratch = new byte[SimdKernels.Q8KScratchBytes(x.Length)];
+            fixed (float* px = x) fixed (byte* ps = scratch) SimdKernels.QuantizeRowToQ8K(px, x.Length, ps);
+
+            Assert.Equal(d, MemoryMarshal.Cast<byte, float>(scratch.AsSpan(0, 20)).ToArray());
+            Assert.Equal(qs, MemoryMarshal.Cast<byte, sbyte>(scratch.AsSpan(20, x.Length)).ToArray());
+            Assert.Equal(qs.Chunk(16).Select(part => (short)part.Sum(v => v)), MemoryMarshal.Cast<byte, short>(scratch.AsSpan(20 + x.Length)).ToArray());
+        }
+    }
+
+    [Fact]
     public void InTestGgmlPort_MatchesTheVendoredQuantizeRowQ8KRef()
     {
         string? dll = FindGgmlBase();

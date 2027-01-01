@@ -526,7 +526,7 @@ hoc at each read site rather than in one place.
 |---|---|---|
 | `--input <PATH>` | stable | Input 16kHz WAV audio file path for Speech-to-Text transcription or translation. |
 | `--language <LANG>` | stable | Spoken language code (e.g. en, es, fr, de, zh, ja). Default: auto/en. |
-| `--model <VARIANT>` | stable | Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v3-q4_k.gguf); or phonon-2 (default phonon2-q8_0.gguf); or conformer-ctc (NVIDIA's own .nemo file, default stt_en_conformer_ctc_small.nemo); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file). |
+| `--model <VARIANT>` | stable | Whisper model architecture preset: tiny (default), base, small, medium, large-v3, or turbo; or voxtral; or sensevoice / paraformer (ONNX, pass the .onnx with --model-file; its tokens file is found next to it); or parakeet (GGUF via --model-file: TDT or CTC, default parakeet-tdt-0.6b-v3-q4_k.gguf); or phonon-2 (default phonon2-q8_0.gguf); or conformer-ctc (NVIDIA's own .nemo file, default stt_en_conformer_ctc_small.nemo); or citrinet (GGUF via --model-file: default citrinet-asr-q8_0.gguf); or vibevoice (says who speaks; default vibevoice-asr-streaming-1.5b-q8_0.gguf) or vibevoice-bitnet (default vibevoice-asr-bitnet-both-q5.gguf); or cohere (the folder of Cohere Transcribe 2 via --model-file). |
 | `--model-file <PATH>` | stable | Path to a whisper.cpp GGML .bin checkpoint with real weights, a voxtral model directory, a SenseVoice / Paraformer .onnx file, or the folder of a Cohere Transcribe 2 model. If omitted, searched for under ./models. |
 | `--no-timestamps` | stable | Disable timestamp-aligned subtitle segment generation. |
 | `--output <PATH>` | stable | Optional output file path to write the transcribed text or subtitle segments. |
@@ -535,7 +535,7 @@ hoc at each read site rather than in one place.
 | `--task <TASK>` | stable | ASR task: 'transcribe' (default) or 'translate' (translate to English). |
 | `--temperature <TEMP>` | stable | Decoding temperature (0.0 for greedy argmax). Default: 0.0. |
 | `--vad` | stable | Enable Silero VAD neural speech boundary detection and silence filtering. |
-| `--words <WORDS>` | stable | Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models and phonon-2. |
+| `--words <WORDS>` | stable | Names and terms to expect, separated by commas (up to 25), so that they are spelt as you write them. For parakeet TDT models, phonon-2 and vibevoice. |
 
 ## StudioWorkerCommand
 

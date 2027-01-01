@@ -40,12 +40,12 @@ public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDispo
     public VibeVoiceLlmTensorSource(
         AudioCppPackedTensorSource source,
         int numLayers, int hiddenDim, int numHeads, int numKvHeads, int headDim,
-        int ffDim, int vocabSize, float ropeTheta, float rmsNormEps, int[]? scoredTokens = null)
+        int ffDim, int vocabSize, float ropeTheta, float rmsNormEps, int[]? scoredTokens = null, bool embeddingInFloat = true)
     {
         _source = source;
 
-        // FP32 for speech recognition: EnableSpeechConditioning adds rows of float to it. A voice reads its embeddings itself, and the table stays as it is stored.
-        MapIfPresent2D(Embedding, "token_embd.weight", vocabSize, hiddenDim, forceFloat32: scoredTokens is null || _source.InPlaceMatrixType(Embedding, hiddenDim) is DType.Float32);
+        // FP32 for EnableSpeechConditioning, which adds rows of float to it. Who gives the language model rows of its own needs no such table, and it stays as it is stored.
+        MapIfPresent2D(Embedding, "token_embd.weight", vocabSize, hiddenDim, forceFloat32: embeddingInFloat && scoredTokens is null || _source.InPlaceMatrixType(Embedding, hiddenDim) is DType.Float32);
         MapIfPresent1D("model.language_model.norm.weight", "output_norm.weight", hiddenDim);
 
         bool hasSeparateLmHead = _source.HasTensor("model.language_model.lm_head.weight") || _source.HasTensor("lm_head.weight");
@@ -99,6 +99,15 @@ public sealed unsafe class VibeVoiceLlmTensorSource : IModelTensorSource, IDispo
             _metadata["_opentailllm.has_attn_output_bias"] = true;
         if (_byName.ContainsKey("blk.0.attn_q_norm.weight"))
             _metadata["_opentailllm.has_qk_norm"] = true;
+    }
+
+    /// <summary>The language model in the sizes of a checkpoint's <c>decoder_config</c>, for a caller that reads speech as rows of its own.</summary>
+    internal static VibeVoiceLlmTensorSource Read(AudioCppPackedTensorSource source, JsonElement config, int[]? scoredTokens = null)
+    {
+        int Int(string name) => config.GetProperty(name).GetInt32();
+        int hidden = Int("hidden_size"), heads = Int("num_attention_heads");
+        return new(source, Int("num_hidden_layers"), hidden, heads, Int("num_key_value_heads"), hidden / heads, Int("intermediate_size"), Int("vocab_size"),
+            config.GetProperty("rope_theta").GetSingle(), config.GetProperty("rms_norm_eps").GetSingle(), scoredTokens, embeddingInFloat: false);
     }
 
     private const string Embedding = "model.language_model.embed_tokens.weight";

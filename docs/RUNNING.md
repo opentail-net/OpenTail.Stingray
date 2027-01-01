@@ -157,6 +157,8 @@ Gemma-4-12B 33 at 700 to 770 tokens) is the current figure.
 | NVIDIA Conformer-CTC Small, `stt_en_conformer_ctc_small.nemo` (0.05 GB, [nvidia/stt_en_conformer_ctc_small](https://huggingface.co/nvidia/stt_en_conformer_ctc_small)) | `stingray stt -m conformer-ctc --model-file conformer-ctc-small/stt_en_conformer_ctc_small.nemo -i speech.wav` | 0.9 GB for 11 minutes | 644 s of sound in 8.5 s, 483 s in 10.0 s (about 50 to 75x real-time) (2027-01-01, native build, busy computer) | English, small letters only. NVIDIA's file as it is; no conversion. |
 | Mistral Voxtral Mini 4B Realtime (Q8_0), `voxtral-mini-4b-realtime-2602-q8_0.gguf` | `stingray stt -m voxtral --model-file models/Voxtral-Mini-4B-Realtime-2602-GGUF/voxtral-mini-4b-realtime-2602-q8_0.gguf -i speech.wav` | about 13.6 GB peak | 14.07s audio transcribed in 30.1s plus ~5s load (0.47x real-time; audio.cpp 24-25s on the same clip) (2026-10-02) | Transcript word-exact on the test clip, but slow and large: pick Whisper or Parakeet for speed. |
 
+| VibeVoice ASR Streaming 1.5B (Q8_0), `vibevoice-asr-streaming-1.5b-q8_0.gguf` | `stingray stt -m vibevoice --model-file vibevoice-asr-streaming-1.5b-q8_0.gguf -i speech.wav` | 6.9 GB | 1.6 to 1.8x faster than real time (483 s in 266 s, 644 s in 410 s; native build, 2027-01-01) | Says who speaks. Writes every 2.9 s while it listens. |
+| VibeVoice ASR BitNet 1.5B, `vibevoice-asr-bitnet-both-q5.gguf` | `stingray stt -m vibevoice-bitnet --model-file vibevoice-asr-bitnet-both-q5.gguf -i speech.wav` | 3.3 GB | 3.7 to 3.8x faster than real time (483 s in 126 s, 644 s in 173 s; native build, 2027-01-01) | The words alone: no times, no speakers. |
 ### 4. Text-to-Speech (TTS)
 
 | Model and file | Command | RAM needed | Speed on the reference machine | Notes |

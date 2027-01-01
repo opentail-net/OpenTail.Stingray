@@ -98,7 +98,7 @@ stingray transcribe speech.wav -m phonon-2 --words "Zyphra, Siobhan"   # after: 
 Which one makes the fewest mistakes, and how long each takes: the [transcription leaderboard](../4-performance/audio/transcription-leaderboard.md).
 
 `-m` picks the model: Whisper `tiny` (default), `base`, `small`, `medium`, `large-v3`, `turbo`;
-or `parakeet`, `phonon-2`, `conformer-ctc`, `cohere`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
+or `parakeet`, `phonon-2`, `conformer-ctc`, `cohere`, `vibevoice`, `vibevoice-bitnet`, `voxtral`, `sensevoice`, `paraformer`, `citrinet`.
 
 | Pick | When | Speed on the reference CPU |
 |---|---|---|
@@ -106,6 +106,7 @@ or `parakeet`, `phonon-2`, `conformer-ctc`, `cohere`, `voxtral`, `sensevoice`, `
 | **Phonon-2** | English, with **names and terms you expect** (`--words "Zyphra, Siobhan"`) | About 13x faster than real time |
 | **SenseVoice / Paraformer** | Chinese and multilingual, very fast | About 18x and 60x faster than real time |
 | **Cohere Transcribe 2 Nano** | Fewer wrong words than Parakeet v3 and Whisper base in our checks; 14 languages, a time for every word | About 20x faster than real time |
+| **VibeVoice ASR Streaming** | The words with **who says them**, without a second model; capitals and names as in print | 1.6 to 1.8x faster than real time, 6.9 GB |
 | **Whisper base / small** | General use, 100 languages | About 33x and 11x faster than real time |
 | **Whisper medium / large-v3** | Best Whisper accuracy | About 4x and 1.5x faster than real time |
 
@@ -122,6 +123,10 @@ calls only: in our check of six misheard names it put two right, and nothing els
 **Cohere Transcribe 2 Nano** writes 14 languages (Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean,
 Polish, Portuguese, Spanish, Vietnamese), times every word, and does not translate. Without `-l` it finds the language itself but does
 not say which; its makers advise naming the language for clips under 4 seconds. On the server: `model=cohere-transcribe-2-nano`.
+
+**VibeVoice ASR** comes in three files, and the file decides what you get. The **streaming** model (`-m vibevoice`, 1.5B) writes while it listens, every 2.9 s, and marks each speaker with a
+letter. The **7B** (`-m vibevoice --model-file vibevoice-asr-q8_0.gguf`) hears up to 20 minutes first and gives each sentence its start and end, slower than real time here. **BitNet**
+(`-m vibevoice-bitnet`) is the smallest and gives the words alone. Names and terms to expect: `--words "Zyphra, Siobhan"`.
 
 **Audio format:** the input is a 16 kHz WAV. Convert other formats first (for example with ffmpeg).
 

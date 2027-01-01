@@ -31,7 +31,7 @@ Owner, 2027-01-01: "that's a plan for us to improve on". The figures come from t
 
 ## 4. Models that we do not have
 
-- [ ] 4.1 The families in audio.cpp that are nearly the same as one we run already (owner, 2027-01-01, before the TensorSharp models): [a plan of its own](../../2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md), ten models. What is missing altogether: [the coverage page](../../2-coverage/2027-01-01-audio-cpp-coverage.md).
+- [x] 4.1 (done 2027-01-01) The families in audio.cpp that are nearly the same as one we run already (owner, 2027-01-01, before the TensorSharp models): [a plan of its own](../../2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md), ten models. What is missing altogether: [the coverage page](../../2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 ## Order
 

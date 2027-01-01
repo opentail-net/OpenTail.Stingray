@@ -26,11 +26,13 @@ public static class VibeVoiceTokenizerEncoder
                 hidden, w.DownsampleWeights[stage], w.DownsampleBiases[stage], w.DownsampleStrides[stage]);
             tap?.Invoke($"stage{stage}_downsample", hidden);
 
-            for (int b = 0; b < w.Stages[stage].Length; b++)
-            {
-                hidden = VibeVoiceConvNeXtBlock.Forward(hidden, w.Stages[stage][b], layerNormEps);
-                tap?.Invoke($"stage{stage}_block{b}", hidden);
-            }
+            if (tap is null) hidden = VibeVoiceConvNeXtBlock.Stage(hidden, w.Stages[stage], layerNormEps);
+            else
+                for (int b = 0; b < w.Stages[stage].Length; b++)
+                {
+                    hidden = VibeVoiceConvNeXtBlock.Forward(hidden, w.Stages[stage][b], layerNormEps);
+                    tap($"stage{stage}_block{b}", hidden);
+                }
         }
 
         if (w.FinalNormWeight is { } finalNorm)
@@ -47,7 +49,7 @@ public static class VibeVoiceTokenizerEncoder
     /// <summary>Real STREAMING encode, ported from `build_encoder_streaming` (not guessed): same
     /// per-stage structure as <see cref="Encode"/>, but every conv uses the real per-call CACHE
     /// convention (<see cref="VibeVoiceConvNeXtBlock.SConv1dStreaming"/>/
-    /// <see cref="VibeVoiceConvNeXtBlock.ForwardStreaming"/>) instead of whole-clip zero-padding.
+    /// <see cref="VibeVoiceConvNeXtBlock.Stage"/>) instead of whole-clip zero-padding.
     /// Call once per real audio chunk with the SAME <paramref name="state"/> (create via
     /// <see cref="VibeVoiceTokenizerStreamingState.ForEncoder"/> once per stream) for correct
     /// causal continuity across chunk boundaries -- a fresh state per call is equivalent to the
@@ -60,8 +62,7 @@ public static class VibeVoiceTokenizerEncoder
         for (int stage = 0; stage < w.Stages.Length; stage++)
         {
             hidden = VibeVoiceConvNeXtBlock.SConv1dStreaming(hidden, w.DownsampleWeights[stage], w.DownsampleBiases[stage], w.DownsampleStrides[stage], ref state.Next());
-            foreach (var block in w.Stages[stage])
-                hidden = VibeVoiceConvNeXtBlock.ForwardStreaming(hidden, block, layerNormEps, ref state.Next());
+            hidden = VibeVoiceConvNeXtBlock.Stage(hidden, w.Stages[stage], layerNormEps, state);
         }
 
         if (w.FinalNormWeight is { } finalNorm)

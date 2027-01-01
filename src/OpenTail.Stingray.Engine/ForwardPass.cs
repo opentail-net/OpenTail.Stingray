@@ -1785,7 +1785,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
             if (w.DType == DType.Q4_K) return false;
             if (w.DType == DType.Q6_K && N >= SimdKernels.MinBatchForQ8Prefill) return false;
             // Int8 batched path (TryMatMulBatchedQ8) beats a one-off F32 copy of the matrix.
-            if (w.DType == DType.Q5_0) return false;
+            if (w.DType is DType.Q5_0 or DType.TQ2_0) return false;
         }
         return true;
     }
@@ -1808,7 +1808,7 @@ public sealed unsafe partial class ForwardPass : IForwardPass, IBatchedForwardPa
     /// number of rows, and one session's result must not depend on how many others share the batch.
     /// </summary>
     private bool UsesFloatGemm(in TensorRef w, int N, int cols, bool oneText) =>
-        oneText && N >= PackedSgemmF32.MinTokensForReading
+        oneText && N >= PackedSgemmF32.MinTokensForReading && w.DType != DType.TQ2_0 // the three-value kernel is far faster than any float product
         && (PromptsInFloat ? PackedSgemmF32.CanGemmStreaming(w.DType, cols)
             : (ReadsOnly || SimdKernels.FloatPrefillEnabled) && PackedSgemmF32.CanGemmQuant(w.DType, cols));
 

@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics;
+
 
 namespace OpenTail.Stingray.Audio.VibeVoice;
 
@@ -15,80 +17,191 @@ namespace OpenTail.Stingray.Audio.VibeVoice;
 /// </summary>
 public static class VibeVoiceConvNeXtBlock
 {
-    /// <summary>One real ConvNeXt-1D block: `residual=x; h=ChannelRMSNorm(x) ->
-    /// causal DepthwiseConv1d(stride=1) -> per-channel LayerScale(gamma) -> x=residual+h;
-    /// residual=x; h=ChannelRMSNorm(x,ffnNorm) -> Linear(dim->4*dim) -> GELU(exact erf) ->
-    /// Linear(4*dim->dim) -> per-channel LayerScale(ffnGamma) -> x=residual+h`.</summary>
-    public static float[][] Forward(float[][] channelsMajor, VibeVoiceConvNeXtBlockWeights w, float eps)
+    /// <summary>One block on a whole clip, with silence before it.</summary>
+    public static float[][] Forward(float[][] channelsMajor, VibeVoiceConvNeXtBlockWeights w, float eps) => Stage(channelsMajor, [w], eps);
+
+    /// <summary>
+    /// Blocks one after the other, [channel][time] in and out. Each is <c>x += gamma * depthwise(norm(x))</c>, a convolution over this time and the six before it, and then
+    /// <c>x += ffnGamma * narrow(gelu(widen(ffnNorm(x))))</c> (<c>tokenizer_block</c>, and <c>tokenizer_block_streaming</c> with <paramref name="state"/>).
+    /// <para>Inside, the values stand time by time, as the two products read them. A thread takes some times through all the steps of a block, so that what lies between them never leaves its
+    /// cache; with arrays for the whole recording in between, most of the time went into writing and reading those.</para>
+    /// </summary>
+    /// <param name="state">What each block heard last, for sound that comes in pieces; null for a clip on its own.</param>
+    internal static float[][] Stage(float[][] hidden, VibeVoiceConvNeXtBlockWeights[] blocks, float eps, VibeVoiceTokenizerStreamingState? state = null)
     {
-        int channels = channelsMajor.Length;
-        int frames = channelsMajor[0].Length;
-
-        var normed = ChannelRmsNorm(channelsMajor, w.NormWeight, eps);
-        var mixed = CausalDepthwiseConv1d(normed, w.MixerWeight, w.MixerBias, kernel: w.MixerWeight[0].Length);
-        ScaleChannelsInPlace(mixed, w.Gamma);
-        var afterMixer = AddChannelsMajor(channelsMajor, mixed);
-
-        var ffnNormed = ChannelRmsNorm(afterMixer, w.FfnNormWeight, eps);
-        var ffnOut = FfnBatched(ffnNormed, w, channels, frames);
-        ScaleChannelsInPlace(ffnOut, w.FfnGamma);
-        return AddChannelsMajor(afterMixer, ffnOut);
-    }
-
-    /// <summary>The pointwise FFN (Linear → GELU(erf) → Linear, weights row-major [out, in]) over all
-    /// frames at once: two batched GEMMs through <see cref="Cpu.PackedLinearF32"/>
-    /// instead of one mat-vec per frame, which re-streamed both weight matrices for every frame
-    /// (2026-09-25 perf pass). Input and output are channels-major.</summary>
-    private static float[][] FfnBatched(float[][] normedChannelsMajor, VibeVoiceConvNeXtBlockWeights w, int channels, int frames)
-    {
-        int ffnDim = w.FfnLinear1Weight.OutDim;
-        var x = new float[frames * channels];
-        Parallel.For(0, channels, c =>
+        if (blocks.Length == 0) return hidden;
+        int channels = hidden.Length, frames = hidden[0].Length;
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        float[] x = pool.Rent(frames * channels), y = pool.Rent(frames * channels);
+        InRuns(frames, TurnedAtOnce, (first, count) =>
         {
-            var src = normedChannelsMajor[c];
-            for (int t = 0; t < frames; t++) x[t * channels + c] = src[t];
+            for (int c = 0; c < channels; c++)
+            {
+                var from = hidden[c].AsSpan(first, count);
+                for (int t = 0, at = first * channels + c; t < from.Length; t++, at += channels) x[at] = from[t];
+            }
         });
-
-        var h = new float[frames * ffnDim];
-        w.FfnLinear1Weight.Forward(x, h, frames);
-        Parallel.For(0, frames, t =>
+        foreach (var block in blocks)
         {
-            var row = h.AsSpan(t * ffnDim, ffnDim);
-            if (w.FfnLinear1Bias is { } b1) System.Numerics.Tensors.TensorPrimitives.Add(row, b1, row);
-            Cpu.ErfGelu.InPlace(row);
-        });
-
-        var y = new float[frames * channels];
-        w.FfnLinear2Weight.Forward(h, y, frames);
+            float[][]? none = null;
+            ref float[][]? heard = ref none;
+            if (state is not null) heard = ref state.Next();
+            heard ??= [new float[(block.Kernel - 1) * channels]];
+            Block(x, y, frames, block, eps, heard[0]);
+            (x, y) = (y, x);
+        }
         var output = new float[channels][];
-        Parallel.For(0, channels, c =>
+        for (int c = 0; c < channels; c++) output[c] = GC.AllocateUninitializedArray<float>(frames);
+        InRuns(frames, TurnedAtOnce, (first, count) =>
         {
-            var row = new float[frames];
-            float b = w.FfnLinear2Bias?[c] ?? 0f;
-            for (int t = 0; t < frames; t++) row[t] = y[t * channels + c] + b;
-            output[c] = row;
+            for (int c = 0; c < channels; c++)
+            {
+                var to = output[c].AsSpan(first, count);
+                for (int t = 0, at = first * channels + c; t < to.Length; t++, at += channels) to[t] = x[at];
+            }
         });
+        pool.Return(x);
+        pool.Return(y);
         return output;
     }
 
-    /// <summary>Real STREAMING ConvNeXt-1D block, ported from `tokenizer_block_streaming` (not
-    /// guessed): identical to <see cref="Forward"/> except the depthwise mixer conv uses
-    /// <see cref="SConvDepthwise1dStreaming"/> (real per-call cache) instead of the whole-clip
-    /// causal zero-padded version -- the FFN half has no conv, so it's unchanged.</summary>
-    public static float[][] ForwardStreaming(float[][] channelsMajor, VibeVoiceConvNeXtBlockWeights w, float eps, ref float[][]? cache)
+    private const int TurnedAtOnce = 256;
+    /// <summary>The most wide values that a thread has between the two products: with their weights they fit its own cache (512 KB).</summary>
+    private const int WideAtOnce = 3 << 14;
+    /// <summary>Up to this width every thread goes through all the weights for its own times. Beyond it, and for few times, each thread takes some of the weights for all times.</summary>
+    internal const int WidestInRuns = 512;
+
+    /// <param name="heard">The last times before this piece after the first norm, [kernel - 1, channels]; replaced by the last of this one.</param>
+    private static unsafe void Block(float[] input, float[] output, int frames, VibeVoiceConvNeXtBlockWeights w, float eps, float[] heard)
     {
-        int channels = channelsMajor.Length;
-        int frames = channelsMajor[0].Length;
+        int channels = w.NormWeight.Length, wide = w.FfnLinear1Weight.OutDim, before = w.Kernel - 1;
+        var pool = System.Buffers.ArrayPool<float>.Shared;
+        bool inRuns = channels <= 128 || channels <= WidestInRuns && frames >= 64;
+        int most = Math.Max(6, WideAtOnce / wide);
+        int run = inRuns ? Math.Clamp((frames + Environment.ProcessorCount - 1) / Environment.ProcessorCount, 6, most) : Math.Max(6, most);
+        float[]? all = inRuns ? null : pool.Rent(frames * channels);
 
-        var normed = ChannelRmsNorm(channelsMajor, w.NormWeight, eps);
-        var mixed = SConvDepthwise1dStreaming(normed, w.MixerWeight, w.MixerBias, stride: 1, ref cache);
-        ScaleChannelsInPlace(mixed, w.Gamma);
-        var afterMixer = AddChannelsMajor(channelsMajor, mixed);
+        InRuns(frames, run, (first, count) =>
+        {
+            float[] normed = pool.Rent((before + count) * channels);
+            fixed (float* x = input, y = output, n = normed, norm = w.NormWeight, norm2 = w.FfnNormWeight, taps = w.Taps, shift = w.Shift, gamma = w.FfnGamma)
+            {
+                float* from = x + (long)first * channels, to = y + (long)first * channels;
+                int known = Math.Min(before, first);
+                if (known < before) heard.AsSpan(known * channels).CopyTo(normed); // only a run at the start of the piece: what the times before it were
+                NormTimes(from - (long)known * channels, n + (before - known) * channels, known + count, channels, norm, eps);
+                Mix(from, n, to, count, channels, taps, shift, w.Kernel);
+                if (all is not null)
+                {
+                    fixed (float* a = all) NormTimes(to, a + (long)first * channels, count, channels, norm2, eps);
+                }
+                else
+                {
+                    float[] widened = pool.Rent(count * wide);
+                    var h = widened.AsSpan(0, count * wide);
+                    NormTimes(to, n, count, channels, norm2, eps);
+                    w.FfnLinear1Weight.ForwardSerial(normed, h, count);
+                    Widened(h, w, count);
+                    w.FfnLinear2Weight.ForwardSerial(h, normed, count);
+                    AddNarrowed(to, n, count, channels, w.FfnLinear2Bias, gamma);
+                    pool.Return(widened);
+                }
+            }
+            pool.Return(normed);
+        });
 
-        var ffnNormed = ChannelRmsNorm(afterMixer, w.FfnNormWeight, eps);
-        var ffnOut = FfnBatched(ffnNormed, w, channels, frames);
-        ScaleChannelsInPlace(ffnOut, w.FfnGamma);
-        return AddChannelsMajor(afterMixer, ffnOut);
+        if (all is not null)
+        {
+            float[] widened = pool.Rent(frames * wide);
+            w.FfnLinear1Weight.Forward(all, widened, frames);
+            InRuns(frames, run, (first, count) => Widened(widened.AsSpan(first * wide, count * wide), w, count));
+            w.FfnLinear2Weight.Forward(widened, all, frames);
+            fixed (float* y = output, z = all, gamma = w.FfnGamma) AddNarrowed(y, z, frames, channels, w.FfnLinear2Bias, gamma);
+            pool.Return(widened);
+            pool.Return(all);
+        }
+
+        int kept = Math.Max(0, before - frames); // of what was heard before, when the piece is shorter than the convolution looks back
+        heard.AsSpan((before - kept) * channels).CopyTo(heard);
+        fixed (float* x = input, h = heard, norm = w.NormWeight)
+            NormTimes(x + (long)(frames - (before - kept)) * channels, h + kept * channels, before - kept, channels, norm, eps);
+    }
+
+    /// <summary>Runs of times on all threads, or on this one when there is a single run.</summary>
+    private static void InRuns(int frames, int run, Action<int, int> body)
+    {
+        int runs = (frames + run - 1) / run;
+        if (runs == 1) body(0, frames);
+        else Parallel.For(0, runs, i => body(i * run, Math.Min(run, frames - i * run)));
+    }
+
+    /// <summary>Every time divided by the size of its channels, times a weight for each channel.</summary>
+    private static unsafe void NormTimes(float* from, float* to, int count, int channels, float* weight, float eps)
+    {
+        for (; count > 0; count--, from += channels, to += channels)
+        {
+            var squares = Vector256<float>.Zero;
+            int c = 0;
+            for (; c + 8 <= channels; c += 8)
+            {
+                var v = Vector256.Load(from + c);
+                squares = Vector256.FusedMultiplyAdd(v, v, squares);
+            }
+            float sum = Vector256.Sum(squares);
+            for (; c < channels; c++) sum += from[c] * from[c];
+            float scale = 1f / MathF.Sqrt(sum / channels + eps);
+            var scales = Vector256.Create(scale);
+            for (c = 0; c + 8 <= channels; c += 8) Vector256.Store(Vector256.Load(from + c) * scales * Vector256.Load(weight + c), to + c);
+            for (; c < channels; c++) to[c] = from[c] * scale * weight[c];
+        }
+    }
+
+    /// <summary><c>y[t] = x[t] + shift + sum taps[k] * normed[t + k]</c>, where <paramref name="normed"/> starts kernel - 1 times earlier.</summary>
+    private static unsafe void Mix(float* x, float* normed, float* y, int count, int channels, float* taps, float* shift, int kernel)
+    {
+        for (; count > 0; count--, x += channels, y += channels, normed += channels)
+        {
+            int c = 0;
+            for (; c + 8 <= channels; c += 8)
+            {
+                var v = Vector256.Load(x + c) + Vector256.Load(shift + c);
+                float* at = normed + c, tap = taps + c;
+                for (int k = 0; k < kernel; k++, at += channels, tap += channels) v = Vector256.FusedMultiplyAdd(Vector256.Load(at), Vector256.Load(tap), v);
+                v.Store(y + c);
+            }
+            for (; c < channels; c++)
+            {
+                float v = x[c] + shift[c];
+                for (int k = 0; k < kernel; k++) v += normed[k * channels + c] * taps[k * channels + c];
+                y[c] = v;
+            }
+        }
+    }
+
+    private static void Widened(Span<float> h, VibeVoiceConvNeXtBlockWeights w, int count)
+    {
+        int wide = h.Length / count;
+        if (w.FfnLinear1Bias is { } bias)
+            for (int t = 0; t < count; t++) System.Numerics.Tensors.TensorPrimitives.Add(h.Slice(t * wide, wide), bias, h.Slice(t * wide, wide));
+        Cpu.ErfGelu.InPlace(h);
+    }
+
+    private static unsafe void AddNarrowed(float* y, float* z, int count, int channels, float[]? bias, float* gamma)
+    {
+        fixed (float* b = bias)
+        {
+            for (; count > 0; count--, y += channels, z += channels)
+            {
+                int c = 0;
+                for (; c + 8 <= channels; c += 8)
+                {
+                    var v = Vector256.Load(z + c);
+                    if (b != null) v += Vector256.Load(b + c);
+                    Vector256.FusedMultiplyAdd(v, Vector256.Load(gamma + c), Vector256.Load(y + c)).Store(y + c);
+                }
+                for (; c < channels; c++) y[c] += (z[c] + (b != null ? b[c] : 0f)) * gamma[c];
+            }
+        }
     }
 
     /// <summary>Real causal Conv1d (full, not depthwise): weight `[outCh][inCh][kernel]`, causal
@@ -108,22 +221,6 @@ public static class VibeVoiceConvNeXtBlock
 
         var output = Primitives.PackedConvKernels.Conv1d(padded, weight, bias, stride, dilation, outFrames);
         return (output, outFrames);
-    }
-
-    /// <summary>Real causal DepthwiseConv1d (stride=1 only, as used inside every ConvNeXt block):
-    /// weight `[channels][kernel]`, same causal+extra padding convention as
-    /// <see cref="CausalConv1d"/>.</summary>
-    public static float[][] CausalDepthwiseConv1d(float[][] channelsMajor, float[][] weight, float[]? bias, int kernel, int dilation = 1)
-    {
-        int channels = channelsMajor.Length;
-        int frames = channelsMajor[0].Length;
-        int padTotal = (kernel - 1) * dilation; // stride=1 -> (stride-1)=0
-        int extra = ExtraPaddingForConv1d(frames, kernel, 1, padTotal);
-        var padded = PadFrames(channelsMajor, padTotal, extra);
-        int paddedFrames = padded[0].Length;
-        int outFrames = paddedFrames - (kernel - 1) * dilation;
-
-        return Depthwise(padded, weight, bias, stride: 1, dilation, outFrames);
     }
 
     /// <summary>
@@ -151,22 +248,6 @@ public static class VibeVoiceConvNeXtBlock
         return output;
     }
 
-    /// <summary>Real STREAMING DepthwiseConv1d, ported from `sconv_depthwise1d_streaming` (not
-    /// guessed) -- same cache convention as <see cref="SConv1dStreaming"/>.</summary>
-    public static float[][] SConvDepthwise1dStreaming(float[][] channelsMajor, float[][] weight, float[]? bias, int stride, ref float[][]? cache, int dilation = 1)
-    {
-        int channels = channelsMajor.Length;
-        int kernel = weight[0].Length;
-        int contextFrames = (kernel - 1) * dilation - (stride - 1);
-        var full = ConcatFrames(cache ??= ZeroCache(channels, contextFrames), channelsMajor);
-        int fullLen = full[0].Length;
-        int outFrames = (fullLen - (kernel - 1) * dilation - 1) / stride + 1;
-
-        var output = Depthwise(full, weight, bias, stride, dilation, outFrames);
-        cache = LastFrames(full, contextFrames);
-        return output;
-    }
-
     /// <summary>Real STREAMING `ConvTranspose1d`, ported from `sconv_transpose1d_streaming` (not
     /// guessed): the previous chunk's real trailing INPUT frames (not output) are prepended before
     /// running the SAME real unpadded transpose-conv + all-from-the-right trim
@@ -190,26 +271,6 @@ public static class VibeVoiceConvNeXtBlock
         // Real kTokenizerConvTransposeTrimRightRatio=1.0: the right edge loses kernel-stride, and of the rest only the new frames' samples are kept.
         var output = Primitives.PackedConvKernels.ConvTranspose1d(full, weight, bias, stride, firstFrame: full[0].Length - inFrames);
         cache = LastFrames(full, contextFrames);
-        return output;
-    }
-
-    /// <summary><c>out[c][t] = bias[c] + sum weight[c][k] * input[c][t*stride + k*dilation]</c>, a tap over the whole row at a time.</summary>
-    private static float[][] Depthwise(float[][] input, float[][] weight, float[]? bias, int stride, int dilation, int outFrames)
-    {
-        var output = new float[input.Length][];
-        Parallel.For(0, input.Length, c =>
-        {
-            var row = new float[outFrames];
-            row.AsSpan().Fill(bias?[c] ?? 0f);
-            var wRow = weight[c];
-            var srcRow = input[c];
-            for (int k = 0; k < wRow.Length; k++)
-            {
-                if (stride == 1) System.Numerics.Tensors.TensorPrimitives.MultiplyAdd(srcRow.AsSpan(k * dilation, outFrames), wRow[k], row, row);
-                else for (int t = 0; t < outFrames; t++) row[t] += wRow[k] * srcRow[t * stride + k * dilation];
-            }
-            output[c] = row;
-        });
         return output;
     }
 
@@ -304,62 +365,47 @@ public static class VibeVoiceConvNeXtBlock
         });
         return output;
     }
-
-    private static void ScaleChannelsInPlace(float[][] channelsMajor, float[] gamma)
-    {
-        for (int c = 0; c < channelsMajor.Length; c++)
-            System.Numerics.Tensors.TensorPrimitives.Multiply(channelsMajor[c], gamma[c], channelsMajor[c]);
-    }
-
-    private static float[][] AddChannelsMajor(float[][] a, float[][] b)
-    {
-        var output = new float[a.Length][];
-        for (int c = 0; c < a.Length; c++)
-        {
-            var row = new float[a[c].Length];
-            System.Numerics.Tensors.TensorPrimitives.Add(a[c], b[c].AsSpan(0, row.Length), row);
-            output[c] = row;
-        }
-        return output;
-    }
-
-    private static float[][] Transpose(float[][] input, int dim0, int dim1)
-    {
-        var output = new float[dim1][];
-        for (int j = 0; j < dim1; j++) output[j] = new float[dim0];
-        for (int i = 0; i < dim0; i++)
-            for (int j = 0; j < dim1; j++)
-                output[j][i] = input[i][j];
-        return output;
-    }
-
-    private static float[] LinearRow(float[] input, float[] weight, float[]? bias, int inDim, int outDim)
-    {
-        var output = new float[outDim];
-        var inputSpan = input.AsSpan(0, inDim);
-        for (int o = 0; o < outDim; o++)
-        {
-            float b = bias?[o] ?? 0f;
-            output[o] = b + System.Numerics.Tensors.TensorPrimitives.Dot(inputSpan, weight.AsSpan(o * inDim, inDim));
-        }
-        return output;
-    }
-
 }
 
-/// <summary>Weights for one <see cref="VibeVoiceConvNeXtBlock"/>. Depthwise mixer weight is
-/// `[channels][kernel]` (flattened from the real PyTorch `[channels,1,kernel]` layout); FFN linear
-/// weights are real PyTorch `[out,in]` row-major.</summary>
+/// <summary>The weights of one <see cref="VibeVoiceConvNeXtBlock"/>. Those of the two products are [out, in], as PyTorch has them.</summary>
 public sealed class VibeVoiceConvNeXtBlockWeights
 {
-    public float[] NormWeight { get; set; } = [];
-    public float[][] MixerWeight { get; set; } = []; // [channels][kernel]
-    public float[]? MixerBias { get; set; }
-    public float[] Gamma { get; set; } = [];
-    public float[] FfnNormWeight { get; set; } = [];
+    private float[]? _taps, _shift;
+
+    public float[] NormWeight { get; init; } = [];
+    public float[][] MixerWeight { get; init; } = []; // [channels][kernel]
+    public float[]? MixerBias { get; init; }
+    public float[] Gamma { get; init; } = [];
+    public float[] FfnNormWeight { get; init; } = [];
     public required Cpu.PackedLinearF32 FfnLinear1Weight { get; init; } // [4*dim, dim]
-    public float[]? FfnLinear1Bias { get; set; }
+    public float[]? FfnLinear1Bias { get; init; }
     public required Cpu.PackedLinearF32 FfnLinear2Weight { get; init; } // [dim, 4*dim]
-    public float[]? FfnLinear2Bias { get; set; }
-    public float[] FfnGamma { get; set; } = [];
+    public float[]? FfnLinear2Bias { get; init; }
+    public float[] FfnGamma { get; init; } = [];
+
+    internal int Kernel => MixerWeight[0].Length;
+    /// <summary>The convolution's weights times <see cref="Gamma"/>, [kernel, channels].</summary>
+    internal float[] Taps => _taps ??= [.. Enumerable.Range(0, Kernel).SelectMany(k => MixerWeight.Select((row, c) => row[k] * Gamma[c]))];
+    /// <summary>Its bias times <see cref="Gamma"/>.</summary>
+    internal float[] Shift => _shift ??= [.. Gamma.Select((gamma, c) => (MixerBias?[c] ?? 0f) * gamma)];
+
+    /// <param name="matrix">Reads a large matrix in the type it is stored in. Those of the narrow blocks are read as floats: together they take little room, and every thread goes through them.</param>
+    internal static VibeVoiceConvNeXtBlockWeights Load(string prefix, int channels, Func<string, float[]> get, Func<string, int, int, Cpu.PackedLinearF32> matrix)
+    {
+        const int kernel = 7;
+        if (channels <= VibeVoiceConvNeXtBlock.WidestInRuns) matrix = (name, outDim, inDim) => new Cpu.PackedLinearF32(get(name), null, outDim, inDim);
+        return new()
+        {
+            NormWeight = get($"{prefix}.norm.weight"),
+            MixerWeight = [.. get($"{prefix}.mixer.conv.conv.conv.weight").Chunk(kernel)],
+            MixerBias = get($"{prefix}.mixer.conv.conv.conv.bias"),
+            Gamma = get($"{prefix}.gamma"),
+            FfnNormWeight = get($"{prefix}.ffn_norm.weight"),
+            FfnLinear1Weight = matrix($"{prefix}.ffn.linear1.weight", 4 * channels, channels),
+            FfnLinear1Bias = get($"{prefix}.ffn.linear1.bias"),
+            FfnLinear2Weight = matrix($"{prefix}.ffn.linear2.weight", channels, 4 * channels),
+            FfnLinear2Bias = get($"{prefix}.ffn.linear2.bias"),
+            FfnGamma = get($"{prefix}.ffn_gamma"),
+        };
+    }
 }
