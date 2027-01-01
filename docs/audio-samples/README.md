@@ -58,6 +58,7 @@ Every clip but the last says **"Hello from {model} on OpenTail Stingray."**. Tim
 | Dia 1.6B (2026-12-27) | [tts-dia.wav](tts-dia.wav) | 2.56s in 23.9s (9.3x, PC in use) |
 | VibeVoice 7B, voice heart (2026-12-27) | [tts-vibevoice-7b.wav](tts-vibevoice-7b.wav) | 3.35s in 32.5s (9.7x, PC in use) |
 | [VoxCPM2](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of its own; voice: "a calm middle-aged woman, warm storyteller voice"; 2026-12-26) | [voxcpm2-harbour-story.mp3](voxcpm2-harbour-story.mp3) | 33.28s in 99.3s (3.0x) |
+| [VoxCPM 1](../2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md) (a voice of its own choice, seed 1; 2027-01-01) | [tts-voxcpm1.mp3](tts-voxcpm1.mp3) | 7.36s in 6.3s (0.86x) |
 | [NeuTTS 2E](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (a story of seven sentences, speaker paul; 2026-12-26) | [neutts-harbour-story.mp3](neutts-harbour-story.mp3) | 28.60s in 19.4s (0.68x) |
 | [MOSS-TTS-Nano](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (the same story, seed 1; 2026-12-26) | [moss-tts-nano-harbour-story.mp3](moss-tts-nano-harbour-story.mp3) | 34.88s in 21.0s (0.60x) |
 | [Higgs Audio v3](../3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md#higgs-audio-v3-tts-4b-2026-12-26) (whispering, joy, laughter, a pause and shouting in one text, by tags; seed 3; 2026-12-26) | [higgs-whisper-laugh-shout.mp3](higgs-whisper-laugh-shout.mp3) | 13.04s in 40.3s (3.1x, PC in use) |

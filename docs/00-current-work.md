@@ -14,8 +14,8 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 > 3. [x] **The two known speech recognition mistakes** (items 33 and 34, FunASR's stream times first): fixed on 2026-12-31 already (`e7094d38`), [what was done](done/bugstofix-resolved-2026-12.md).
 >
 > **Steps 4 to 7, the owner's order of 2027-01-01 (evening: "try low hanging fruit for now", which put it before the C++ times):**
-> 4. [ ] **The low-hanging fruit: ten models from audio.cpp** that are nearly the same as one we run already. Maya1, Kitten TTS Mini, Smart Turn, Phonon-2, NeuTTS Mini, Kale TTS 1 Base and Conformer-CTC Small are done; VoxCPM 1 and the two VibeVoice recognisers are left. [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md).
-> 5. [ ] **The missing C++ times**: Dia and Voxtral have none yet, MusicGen gets a clean repeat; the others are in. [Section 3 of the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md#3-no-c-time-yet).
+> 4. [ ] **The low-hanging fruit: ten models from audio.cpp** that are nearly the same as one we run already. Maya1, Kitten TTS Mini, Smart Turn, Phonon-2, NeuTTS Mini, Kale TTS 1 Base, Conformer-CTC Small and VoxCPM 1 are done; the two VibeVoice recognisers are left. [Plan](2-coverage/2027-01-01-easiest-audio-cpp-ports-plan.md).
+> 5. [ ] **The missing C++ times** (can wait; owner, 2027-01-01, evening): Dia and Voxtral have none yet; the others are in. [Section 3 of the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md#3-no-c-time-yet).
 > 6. [ ] **The TensorSharp models** (owner, 2027-01-01, after the five): [what is left, ranked](2-coverage/2026-12-28-tensorsharp-post-performance-plan.md). Proposed start: the families that are written and need only more evidence, in the [older plan's table](2-coverage/2026-10-02-tensorsharp-takeaways-plan.md#ported-not-verified-fill-in-as-ported) (SmallThinker, MiniCPM3, Ring-mini 2.0, Ling-3.0-tiny, Laguna, Spark-X).
 > 7. [ ] **Where the C++ programs are still ahead**: [the list](4-performance/audio/2027-01-01-where-cpp-is-ahead-plan.md): Orpheus and Bark Small in speed, Whisper and Cohere in memory. Citrinet was done on the way.
 >
@@ -23,7 +23,7 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 >
 > Then the tiers under **Focus**.
 
-> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 18 are done, the audio.cpp ones with its version of 31 December: ours faster on 14 (since 2027-01-01 Chatterbox Turbo, 0.85 to 1.0, was 1.4 to 1.7; MOSS Nano, 0.16 to 0.19, was 0.5; XTTS-v2, 0.58 to 0.67, was 2.6 to 2.9; VoxCPM2, 1.85 to 1.88, was 2.6 to 2.7), level on Higgs, behind on Bark Small and Orpheus.
+> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 25 are done, the audio.cpp ones with its version of 31 December: ours faster on 19 (since 2027-01-01 Chatterbox Turbo, 0.85 to 1.0, was 1.4 to 1.7; MOSS Nano, 0.16 to 0.19, was 0.5; XTTS-v2, 0.58 to 0.67, was 2.6 to 2.9; VoxCPM2, 1.85 to 1.88, was 2.6 to 2.7), level on Higgs, Qwen3-TTS and Phonon, behind on Bark Small and Orpheus.
 > [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 > **Our recognisers against the C++ programs (owner, 2027-01-01):** the [transcription leaderboard](4-performance/audio/transcription-leaderboard.md) is kept up to date: words off, time and memory for ours and theirs, what goes in and out, and a log. A new recogniser gets its row there when it is added.

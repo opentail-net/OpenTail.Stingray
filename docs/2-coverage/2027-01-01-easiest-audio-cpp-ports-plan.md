@@ -45,7 +45,13 @@ For every model: read its own config and tensor names first; match the reference
   - In turn with audio.cpp, three seeds, all 18 clips word for word: 1.6 to 1.8 s of speech in 0.37 to 0.39 s against 0.85 to 0.88; 6.1 to 7.0 s in 1.15 s against 1.79 to 1.89; 12.8 to 14.6 s in 2.37 to 2.47 s against 3.27 to 3.53.
   - Copied voices, one made and two human: word for word, pitch 224, 222 and 105 Hz where the recordings have 202, 222 and 96 (audio.cpp 209, 229 and 99); 1.4 to 2.0 s against 2.2 to 3.9.
   - Not here: Chinese, Japanese and Korean, whose writing has to become sounds first.
-- [ ] 8. VoxCPM 1.
+- [x] 8. **VoxCPM 1, 0.5B** (2027-01-01): `-e voxcpm` with its file, on the VoxCPM2 engine, which reads from the file which of the two it is. 16 kHz, 0.85 GB. New are the sizes out of `config.json`, sums where VoxCPM2 joins with weights, positions in the second network, and a left pad of 6 in the sound encoder.
+  - With the same noise as audio.cpp the first 0.08 s of sound are 0.998 to 0.9998 alike; then the two drift apart, as with the other voices.
+  - Three texts, three seeds: 8 of 9 clips word for word, 2 of 219 words off (one clip lost "at six"); audio.cpp 9 of 9. **Both often do not stop after a very short sentence** ("The train leaves at six.") and say it again, up to three times, so that 2 to 4 s of speech take 7 to 12 s.
+  - In turn with audio.cpp, the native build: 5 to 7 s of speech 0.84 to 0.89 s of work a second against 1.35 to 1.44, 17 to 22 s of speech 0.88 to 0.91 against 1.28 to 1.52. Memory 2.3 GB against 2.7.
+  - Copies a voice only together with the clip's words, like the reference; 92 of 92 words right in both programs. A described voice is refused: this model cannot do it.
+  - Open: with the same noise a copied voice is 0.99 alike at first, 0.77 to 0.82 from 0.25 to 1.9 s, and 0.98 to 1.00 after that. Not explained; the words are the same.
+  - **A mistake in VoxCPM2 found on the way**: the values between its two networks were rounded to 1,000 steps and not to the 9 that its file asks for. Fixed. 6 of 6 clips word for word after it, 4 of 4 before; the sound changes little.
 - [x] 9. **Kale TTS 1 Base** (2027-01-01): `-e kale`, `KokoroPipeline.LoadPyTorch`, on Kokoro's network without new network code. The makers' PyTorch file and voices are read as they are, so other models made from Kokoro and published that way run too.
   - Every weight is in its place: 459 of 459, against our Kokoro file in 8 bits. The sound part is at least 0.99998 alike (cosine), the rest, which the makers trained further, at least 0.93.
   - Ten voices, three texts: 29 of 30 clips word for word, 2 of 730 words off (amy said "until the others" for "and tell the others").

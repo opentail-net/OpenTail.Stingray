@@ -31,7 +31,7 @@ public static class VoxCpm2CfmSolver
 {
     /// <summary>
     /// Generates one patch's `[PatchSize][FeatDim]` (patch-major) continuous features via the
-    /// real CFM Euler loop. `mu` is the real 2-row conditioning prefix for the POSITIVE/
+    /// real CFM Euler loop. `mu` is the conditioning of one or two rows for the POSITIVE/
     /// conditional branch (e.g. `[currentLmDitHidden, residualDitHidden]` from
     /// <see cref="VoxCpm2StepProjection"/>'s output) -- the negative/unconditional branch always
     /// uses a zeroed `mu`, matching the reference's real `mu_in` construction.
@@ -43,7 +43,7 @@ public static class VoxCpm2CfmSolver
         Random noiseRng, float temperature = 1.0f)
     {
         if (timesteps <= 0) throw new ArgumentOutOfRangeException(nameof(timesteps));
-        int patchSize = VoxCpm2DiTEstimator.PatchSize;
+        int patchSize = condPatch.Length;
         int featDim = VoxCpm2DiTEstimator.FeatDim;
         int hiddenDim = mu[0].Length;
 
@@ -54,7 +54,7 @@ public static class VoxCpm2CfmSolver
             for (int d = 0; d < featDim; d++) x[p][d] = (float)NextGaussian(noiseRng) * temperature;
         }
 
-        var zeroMu = new float[2][] { new float[hiddenDim], new float[hiddenDim] };
+        float[][] zeroMu = [.. mu.Select(_ => new float[hiddenDim])];
 
         var tSpan = new float[timesteps + 1];
         const double halfPi = 1.57079632679489661923;

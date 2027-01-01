@@ -27,6 +27,9 @@ public sealed class VoxCpm2AudioVaeConfig
     public required int EncoderDim { get; init; }
     public required int[] EncoderRates { get; init; }
 
+    /// <summary>Pads before an odd stride of the encoder with one sample more: the first VoxCPM does, VoxCPM2 does not.</summary>
+    public bool RoundsEncoderPaddingUp { get; init; }
+
     /// <summary>Real `sample_rate_bucket`: counts how many boundaries `output_sample_rate` exceeds.</summary>
     public int SampleRateBucket()
     {

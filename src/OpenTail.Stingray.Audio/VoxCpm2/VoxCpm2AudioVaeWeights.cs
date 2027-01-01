@@ -76,17 +76,16 @@ public sealed class VoxCpm2AudioVaeDecoderWeights
     public required VoxCpm2EncoderBlockWeights[] EncoderBlocks { get; init; }
     public required VoxCpm2Conv1dWeights EncoderFcMu { get; init; } // final_channels -> latent_dim, k=3
 
-    public static VoxCpm2AudioVaeDecoderWeights Load(VoxCpm2AudioVaeConfig config, Func<string, float[]> get)
+    public static VoxCpm2AudioVaeDecoderWeights Load(VoxCpm2AudioVaeConfig config, Func<string, float[]> get, bool folded = false)
     {
+        // Some files hold each weight as its length and its direction, others the product of the two.
+        float[] Weight(string prefix) => folded ? get($"{prefix}.weight") : WeightNorm.Fold(get($"{prefix}.weight_g"), get($"{prefix}.weight_v"));
+
         VoxCpm2Conv1dWeights LoadConv1d(string prefix, int outChannels, int inChannels, int kernel, bool depthwise)
         {
-            int storedIn = depthwise ? 1 : inChannels;
-            var v = get($"{prefix}.weight_v"); // [outChannels, storedIn, kernel]
-            var g = get($"{prefix}.weight_g"); // [outChannels]
-            var weight = WeightNorm.Fold(g, v);
             return new VoxCpm2Conv1dWeights
             {
-                Weight = weight,
+                Weight = Weight(prefix),
                 Bias = get($"{prefix}.bias"),
                 InChannels = inChannels,
                 OutChannels = outChannels,
@@ -97,12 +96,9 @@ public sealed class VoxCpm2AudioVaeDecoderWeights
 
         VoxCpm2ConvTranspose1dWeights LoadConvTranspose1d(string prefix, int inChannels, int outChannels, int kernel)
         {
-            var v = get($"{prefix}.weight_v"); // [inChannels, outChannels, kernel]
-            var g = get($"{prefix}.weight_g"); // [inChannels]
-            var weight = WeightNorm.Fold(g, v);
             return new VoxCpm2ConvTranspose1dWeights
             {
-                Weight = weight,
+                Weight = Weight(prefix),
                 Bias = get($"{prefix}.bias"),
                 InChannels = inChannels,
                 OutChannels = outChannels,

@@ -49,29 +49,25 @@ public sealed class VoxCpm2TextTokenizer
     }
 
     /// <summary>Extracts `tokenizer.json`/`tokenizer_config.json`/`special_tokens_map.json` from
-    /// a packed GGUF's embedded files metadata via AudioCppEmbeddedFiles into a scratch directory, then loads
-    /// from there. The scratch directory is left on disk (small text files, reused across
-    /// calls in the same process by content-hash naming) rather than cleaned up per call.</summary>
+    /// a packed GGUF's embedded files metadata via AudioCppEmbeddedFiles into a folder of its own, loads
+    /// from there and deletes it again: two models may be loaded at the same time.</summary>
     public static VoxCpm2TextTokenizer LoadFromPackedGguf(GgufModel model)
     {
-        string dir = Path.Combine(Path.GetTempPath(), "stingray-voxcpm2-tokenizer");
-        Directory.CreateDirectory(dir);
+        string dir = Directory.CreateTempSubdirectory("stingray-voxcpm-").FullName;
 
-        var files = AudioCppEmbeddedFiles.ReadAll(model);
-        string[] wanted = ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"];
-        bool anyFound = false;
-        foreach (var name in wanted)
+        try
         {
-            if (files.TryGetValue(name, out var fileBytes))
+            bool anyFound = false;
+            foreach (string name in (string[])["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"])
             {
-                File.WriteAllBytes(Path.Combine(dir, name), fileBytes);
+                if (!AudioCppEmbeddedFiles.TryGet(model, name, out byte[]? bytes)) continue;
+                File.WriteAllBytes(Path.Combine(dir, name), bytes);
                 anyFound = true;
             }
+            if (!anyFound) throw new InvalidOperationException("VoxCPM packed GGUF has no embedded_files metadata.");
+            return Load(dir);
         }
-        if (!anyFound)
-            throw new InvalidOperationException("VoxCPM2 packed GGUF has no embedded_files metadata.");
-
-        return Load(dir);
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     /// <summary>Loads from an extracted package directory containing `tokenizer.json` (required)

@@ -46,14 +46,14 @@ public sealed class VoxCpm2DiTEstimatorWeights
         return VoxCpm2MiniCpmBidirectionalStack.Linear(row, weight2, bias2, size, size);
     }
 
-    public static VoxCpm2DiTEstimatorWeights Load(int numLayers, AudioCppPackedTensorSource source)
+    public static VoxCpm2DiTEstimatorWeights Load(int numLayers, AudioCppPackedTensorSource source, float[]? ropeFactors = null)
     {
         Func<string, float[]> get = source.GetTensor;
         var layers = new VoxCpm2MiniCpmLayerWeights[numLayers];
         for (int i = 0; i < numLayers; i++)
         {
             string p = $"weights/feat_decoder.estimator.decoder.layers.{i}.";
-            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name), (name, outDim, inDim) => source.GetMatrix(p + name, outDim, inDim));
+            layers[i] = new VoxCpm2MiniCpmLayerWeights(name => get(p + name), (name, outDim, inDim) => source.GetMatrix(p + name, outDim, inDim), ropeFactors);
         }
 
         return new VoxCpm2DiTEstimatorWeights

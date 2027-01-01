@@ -1,3 +1,4 @@
+using System.Numerics.Tensors;
 using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Audio.VoxCpm2;
@@ -8,33 +9,39 @@ namespace OpenTail.Stingray.Audio.VoxCpm2;
 /// </summary>
 public static class VoxCpm2StepProjection
 {
-    /// <summary>The levels of a rounded value, on each side of zero.</summary>
-    private const int Levels = 1000;
-
     /// <summary>The language model's state squeezed to a few values, each rounded to one of its levels, and widened again: what the networks see of sound.</summary>
-    public static float[] Round(VoxCpm2StepProjectionWeights w, float[] state, int levels = Levels)
+    public static float[] Round(VoxCpm2StepProjectionWeights w, float[] state)
     {
-        int latent = w.FsqInProjBias.Length;
+        int latent = w.FsqInProjBias.Length, levels = w.Levels;
         float[] few = VoxCpm2MiniCpmBidirectionalStack.Linear(state, w.FsqInProjWeight, w.FsqInProjBias, state.Length, latent);
         for (int i = 0; i < few.Length; i++) few[i] = MathF.Round(MathF.Tanh(few[i]) * levels) / levels;
         return VoxCpm2MiniCpmBidirectionalStack.Linear(few, w.FsqOutProjWeight, w.FsqOutProjBias, latent, state.Length);
     }
 
-    /// <summary>What the residual network reads: the language model's state and the patch's embedding together.</summary>
+    /// <summary>What the residual network reads: the language model's state and the patch's embedding, joined and projected in VoxCPM2, added up in the first VoxCPM.</summary>
     public static float[] ResidualInput(VoxCpm2StepProjectionWeights w, float[] state, float[] embedding)
     {
+        if (!w.Joins)
+        {
+            var sum = new float[state.Length];
+            TensorPrimitives.Add(state, embedding, sum);
+            return sum;
+        }
         var both = new float[state.Length + embedding.Length];
         state.CopyTo(both, 0);
         embedding.CopyTo(both, state.Length);
         return VoxCpm2MiniCpmBidirectionalStack.Linear(both, w.FusionConcatProjWeight, w.FusionConcatProjBias, both.Length, state.Length);
     }
 
-    /// <summary>The two rows that tell the sound network what to make.</summary>
-    public static float[][] Conditions(VoxCpm2StepProjectionWeights w, float[] state, float[] residual) =>
-    [
-        VoxCpm2MiniCpmBidirectionalStack.Linear(state, w.LmToDitProjWeight, w.LmToDitProjBias, state.Length, w.LmToDitProjBias.Length),
-        VoxCpm2MiniCpmBidirectionalStack.Linear(residual, w.ResToDitProjWeight, w.ResToDitProjBias, residual.Length, w.ResToDitProjBias.Length),
-    ];
+    /// <summary>What tells the sound network what to make: two rows in VoxCPM2, their sum in the first VoxCPM.</summary>
+    public static float[][] Conditions(VoxCpm2StepProjectionWeights w, float[] state, float[] residual)
+    {
+        float[] first = VoxCpm2MiniCpmBidirectionalStack.Linear(state, w.LmToDitProjWeight, w.LmToDitProjBias, state.Length, w.LmToDitProjBias.Length);
+        float[] second = VoxCpm2MiniCpmBidirectionalStack.Linear(residual, w.ResToDitProjWeight, w.ResToDitProjBias, residual.Length, w.ResToDitProjBias.Length);
+        if (w.Joins) return [first, second];
+        TensorPrimitives.Add(first, second, first);
+        return [first];
+    }
 
     /// <summary>Two values: going on, and stopping.</summary>
     public static float[] StopLogits(VoxCpm2StepProjectionWeights w, float[] state)

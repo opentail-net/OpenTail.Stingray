@@ -21,7 +21,10 @@ public static class VoxCpm2MiniCpmBidirectionalStack
     public const int HiddenDim = 1024;
     public const int NumHeads = 16;
     public const int NumKvHeads = 2;
+
+    /// <summary>Values per head in VoxCPM2. The first VoxCPM has half as many; the layers know theirs (<see cref="VoxCpm2MiniCpmLayerWeights.RopeFactors"/>).</summary>
     public const int HeadDim = 128;
+
     public const int FfnDim = 4096;
     public const float RopeTheta = 10000f;
     public const float RmsNormEps = 1e-5f;
@@ -34,14 +37,11 @@ public static class VoxCpm2MiniCpmBidirectionalStack
     {
         int rows = hidden.Length;
         if (rows % seqLen != 0) throw new ArgumentException($"{rows} rows are not whole sequences of {seqLen}.", nameof(hidden));
-        int halfDim = HeadDim / 2;
-        var cos = new float[seqLen * halfDim];
-        var sin = new float[seqLen * halfDim];
-        fixed (float* cosPtr = cos, sinPtr = sin, freqPtr = VoxCpm2LocalEncoder.RopeShortFactor)
-            SimdKernels.BuildRopeTable(cosPtr, sinPtr, seqLen, HeadDim, RopeTheta, freqPtr);
-
-        int qOut = NumHeads * HeadDim;
-        int kvOut = NumKvHeads * HeadDim;
+        float[] factors = layers[0].RopeFactors;
+        int halfDim = factors.Length, headDim = 2 * halfDim;
+        var (cos, sin) = RopeTable(factors, seqLen);
+        int qOut = NumHeads * headDim;
+        int kvOut = NumKvHeads * headDim;
 
         var current = new float[rows * HiddenDim];
         for (int t = 0; t < rows; t++)
@@ -58,8 +58,7 @@ public static class VoxCpm2MiniCpmBidirectionalStack
         var up = new float[rows * FfnDim];
         var down = new float[rows * HiddenDim];
 
-        fixed (float* cosPtr = cos, sinPtr = sin,
-               currentPtr = current, normedPtr = normed,
+        fixed (float* currentPtr = current, normedPtr = normed,
                attnOutPtr = attnOut,
                ffnNormedPtr = ffnNormed, gatePtr = gate, upPtr = up, downPtr = down,
                finalNormPtr = finalNorm)
@@ -81,12 +80,12 @@ public static class VoxCpm2MiniCpmBidirectionalStack
                     for (int t = 0; t < rows; t++)
                     {
                         int at = t % seqLen * halfDim;
-                        for (int h = 0; h < NumHeads; h++) Rotate(q.AsSpan(t * qOut + h * HeadDim, HeadDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
-                        for (int h = 0; h < NumKvHeads; h++) Rotate(k.AsSpan(t * kvOut + h * HeadDim, HeadDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
+                        for (int h = 0; h < NumHeads; h++) Rotate(q.AsSpan(t * qOut + h * headDim, headDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
+                        for (int h = 0; h < NumKvHeads; h++) Rotate(k.AsSpan(t * kvOut + h * headDim, headDim), cos.AsSpan(at, halfDim), sin.AsSpan(at, halfDim));
                     }
 
                     // 4. Attention
-                    Parallel.For(0, rows, row => Attend(q, k, v, context, row, seqLen));
+                    Parallel.For(0, rows, row => Attend(q, k, v, context, row, seqLen, headDim));
 
                     // 5. O Projection (Batched GEMM)
                     layer.O.Forward(context, attnOut, rows);
@@ -132,27 +131,37 @@ public static class VoxCpm2MiniCpmBidirectionalStack
     }
 
     /// <summary>One row's attention to the rows of its own sequence.</summary>
-    private static unsafe void Attend(float[] q, float[] k, float[] v, float[] context, int row, int seqLen)
+    private static unsafe void Attend(float[] q, float[] k, float[] v, float[] context, int row, int seqLen, int headDim)
     {
-        const int qOut = NumHeads * HeadDim, kvOut = NumKvHeads * HeadDim, sharing = NumHeads / NumKvHeads;
-        float scale = 1f / MathF.Sqrt(HeadDim);
+        const int sharing = NumHeads / NumKvHeads;
+        int qOut = NumHeads * headDim, kvOut = NumKvHeads * headDim;
+        float scale = 1f / MathF.Sqrt(headDim);
         Span<float> scores = stackalloc float[seqLen];
         int first = row - row % seqLen;
         context.AsSpan(row * qOut, qOut).Clear();
         fixed (float* qRow = &q[row * qOut], kFirst = &k[first * kvOut], vFirst = &v[first * kvOut])
             for (int h = 0; h < NumHeads; h++)
             {
-                int kvHead = h / sharing * HeadDim;
-                for (int other = 0; other < seqLen; other++) scores[other] = SimdKernels.DotF32(qRow + h * HeadDim, kFirst + other * kvOut + kvHead, HeadDim) * scale;
+                int kvHead = h / sharing * headDim;
+                for (int other = 0; other < seqLen; other++) scores[other] = SimdKernels.DotF32(qRow + h * headDim, kFirst + other * kvOut + kvHead, headDim) * scale;
                 DenseKernels.SoftmaxInPlace(scores);
-                var sum = context.AsSpan(row * qOut + h * HeadDim, HeadDim);
+                var sum = context.AsSpan(row * qOut + h * headDim, headDim);
                 for (int other = 0; other < seqLen; other++)
-                    TensorPrimitives.FusedMultiplyAdd(new ReadOnlySpan<float>(vFirst + other * kvOut + kvHead, HeadDim), scores[other], sum, sum);
+                    TensorPrimitives.FusedMultiplyAdd(new ReadOnlySpan<float>(vFirst + other * kvOut + kvHead, headDim), scores[other], sum, sum);
             }
     }
 
+    /// <summary>The cosine and sine that <see cref="Rotate"/> needs at each position, [positions, factors].</summary>
+    internal static unsafe (float[] Cos, float[] Sin) RopeTable(float[] factors, int positions)
+    {
+        var cos = new float[positions * factors.Length];
+        var sin = new float[cos.Length];
+        fixed (float* c = cos, s = sin, f = factors) SimdKernels.BuildRopeTable(c, s, positions, 2 * factors.Length, RopeTheta, f);
+        return (cos, sin);
+    }
+
     /// <summary>Turns a head's values in pairs, each of the first half with its counterpart in the second.</summary>
-    private static void Rotate(Span<float> head, ReadOnlySpan<float> cos, ReadOnlySpan<float> sin)
+    internal static void Rotate(Span<float> head, ReadOnlySpan<float> cos, ReadOnlySpan<float> sin)
     {
         int half = head.Length / 2;
         for (int i = 0; i < half; i += Vector256<float>.Count)

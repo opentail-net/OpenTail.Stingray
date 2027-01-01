@@ -13,14 +13,18 @@ public class AudioCppPackedTensorSource
     private readonly GgufModel _model;
     private readonly Dictionary<string, GgufTensorInfo> _byRealName;
 
-    public AudioCppPackedTensorSource(GgufModel model)
+    /// <summary>The file itself.</summary>
+    internal GgufModel Model => _model;
+
+    /// <param name="rename">Turns a name in the file into the one that the caller asks for, where a model has the same weights under other names.</param>
+    public AudioCppPackedTensorSource(GgufModel model, Func<string, string>? rename = null)
     {
         _model = model;
         if (!model.Metadata.TryGetValue("audiocpp.tensor_names", out var namesObj) || namesObj is not object[] names)
         {
             // Names short enough for a GGUF file stand in it as they are.
-            if (!model.Metadata.ContainsKey("audiocpp.tensor_name_format")) throw new InvalidDataException("Expected an audio.cpp-packed GGUF: neither 'audiocpp.tensor_names' nor 'audiocpp.tensor_name_format' is in its metadata.");
-            _byRealName = model.Tensors.ToDictionary(static info => info.Name, StringComparer.Ordinal);
+            if (rename is null && !model.Metadata.ContainsKey("audiocpp.tensor_name_format")) throw new InvalidDataException("Expected an audio.cpp-packed GGUF: neither 'audiocpp.tensor_names' nor 'audiocpp.tensor_name_format' is in its metadata.");
+            _byRealName = model.Tensors.ToDictionary(info => rename is null ? info.Name : rename(info.Name), StringComparer.Ordinal);
             return;
         }
         if (names.Length != model.Tensors.Count)
@@ -28,7 +32,7 @@ public class AudioCppPackedTensorSource
 
         _byRealName = new Dictionary<string, GgufTensorInfo>(names.Length, StringComparer.Ordinal);
         for (int i = 0; i < names.Length; i++)
-            _byRealName[(string)names[i]] = model.Tensors[i];
+            _byRealName[rename is null ? (string)names[i] : rename((string)names[i])] = model.Tensors[i];
     }
 
     public float[] GetTensor(string realName)

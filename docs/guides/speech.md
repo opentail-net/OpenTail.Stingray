@@ -29,6 +29,7 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 | **Chatterbox** (the original) | **Clone a voice** from about ten seconds, no transcript needed. English, and 22 other languages with `--language de` and the like | About 2x for a few sentences, 3x for a short one |
 | **Chatterbox-Turbo** | More expressive, English, its own voice | About 1x |
 | **VoxCPM2** | Describe the voice in words, or **clone a voice** from a short sample; 30 languages | About 1.9x, or 2 to 2.5x when it copies a sample |
+| **VoxCPM 1** (`-e voxcpm` with its file) | A smaller and faster VoxCPM, 16 kHz; **clones a voice** from a short sample and its exact words | About 0.9x |
 | **Higgs Audio v3** | **Moods, whispering, shouting, laughter and pauses** by tags, and it can clone a voice | About 3.3x |
 | **VibeVoice** (1.5B or 7B) | A **conversation of up to four people** in one recording, with six built-in voices (`-v michael`), and it can clone each voice | About 2x (1.5B) or 6x (7B) |
 | **Dia** | Two people talking, with `(laughs)` and the like | About 5x, and 12 s more for each piece |

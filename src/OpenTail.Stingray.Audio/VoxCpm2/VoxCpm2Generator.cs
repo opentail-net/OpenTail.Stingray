@@ -116,19 +116,21 @@ public static class VoxCpm2Generator
         int cfmTimesteps,
         float cfgValue,
         int minTokens,
-        Random noiseRng)
+        Random noiseRng,
+        int patchSize = PatchSize)
     {
         if (rows.Count == 0) throw new ArgumentException("Prefill rows must be non-empty.", nameof(rows));
 
-        var zeroHidden = new float[HiddenDim];
-        var zeroPatch = new float[PatchSize][];
-        for (int p = 0; p < PatchSize; p++) zeroPatch[p] = new float[FeatDim];
+        int hiddenDim = projWeights.StopProjBias.Length;
+        var zeroHidden = new float[hiddenDim];
+        var zeroPatch = new float[patchSize][];
+        for (int p = 0; p < patchSize; p++) zeroPatch[p] = new float[FeatDim];
 
         // Everything known goes through each network in one go: the weights are read from memory once instead of once per row.
-        var embeddings = new float[rows.Count * HiddenDim];
+        var embeddings = new float[rows.Count * hiddenDim];
         for (int i = 0; i < rows.Count; i++)
         {
-            var row = embeddings.AsSpan(i * HiddenDim, HiddenDim);
+            var row = embeddings.AsSpan(i * hiddenDim, hiddenDim);
             if (rows[i].IsAudio) rows[i].AudioEmbedding.CopyTo(row);
             else baseLmFwd.TokenEmbedding(rows[i].TextToken!.Value, row);
         }
@@ -139,9 +141,9 @@ public static class VoxCpm2Generator
         var residualInputs = new float[embeddings.Length];
         for (int i = 0; i < rows.Count; i++)
         {
-            float[] state = states[(i * HiddenDim)..((i + 1) * HiddenDim)];
+            float[] state = states[(i * hiddenDim)..((i + 1) * hiddenDim)];
             lmHidden = rows[i].IsAudio ? VoxCpm2StepProjection.Round(projWeights, state) : state;
-            VoxCpm2StepProjection.ResidualInput(projWeights, lmHidden, rows[i].AudioEmbedding ?? zeroHidden).CopyTo(residualInputs, i * HiddenDim);
+            VoxCpm2StepProjection.ResidualInput(projWeights, lmHidden, rows[i].AudioEmbedding ?? zeroHidden).CopyTo(residualInputs, i * hiddenDim);
         }
         float[] residualHidden = residualLm.Run(residualInputs, rows.Count);
         float[][] prefixCond = rows[^1].AudioFeature ?? zeroPatch;
@@ -162,7 +164,7 @@ public static class VoxCpm2Generator
                 break;
             }
 
-            var currEmbed = VoxCpm2LocalEncoder.EncodePatch(encoderWeights, patch, HiddenDim);
+            var currEmbed = VoxCpm2LocalEncoder.EncodePatch(encoderWeights, patch, hiddenDim);
             baseLmFwd.ForwardEmbedding(currEmbed, position++);
             lmHidden = VoxCpm2StepProjection.Round(projWeights, baseLmFwd.LastHidden.ToArray());
             residualHidden = residualLm.Step(VoxCpm2StepProjection.ResidualInput(projWeights, lmHidden, currEmbed));

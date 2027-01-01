@@ -62,7 +62,7 @@ public sealed class ServerEnvironmentOverridesTests
         foreach (string engine in OpenTail.Stingray.Audio.TtsEngines.CanonicalNames.Where(e => e != "kokoro"))
         {
             (string model, string aux) = ServerEnvironmentOverrides.TtsVariables[engine];
-            Assert.Equal("STINGRAY_TTS_" + engine.ToUpperInvariant(), model);
+            Assert.Equal("STINGRAY_TTS_" + engine.ToUpperInvariant().Replace('-', '_'), model); // a shell has no '-' in such a name
             Assert.Equal(model + "_AUX", aux);
             var options = new OpenTailStingrayServerOptions();
 

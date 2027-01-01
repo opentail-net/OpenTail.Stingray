@@ -87,15 +87,15 @@ public static class VoxCpm2AudioVaeDecoder
         TensorPrimitives.Add(x.AsSpan(0, channels * t), a.AsSpan(0, channels * t), x);
     }
 
-    private static (float[] Data, int T) EncoderBlock(float[] x, int t, VoxCpm2EncoderBlockWeights w, Scratch scratch)
+    private static (float[] Data, int T) EncoderBlock(float[] x, int t, VoxCpm2EncoderBlockWeights w, bool roundsUp, Scratch scratch)
     {
         ResidualUnit(x, w.InputChannels, t, w.Res[0], dilation: 1, scratch);
         ResidualUnit(x, w.InputChannels, t, w.Res[1], dilation: 3, scratch);
         ResidualUnit(x, w.InputChannels, t, w.Res[2], dilation: 9, scratch);
         SnakeKernels.Channels(x, x, w.SnakeAlpha, w.InputChannels, t);
 
-        // The reference pads a causal convolution on the left by 2 * padding - output padding, with padding = (stride + 1) / 2 and output padding = stride % 2.
-        int leftPad = (w.Stride + 1) / 2 * 2 - w.Stride % 2, outT = (t + leftPad - w.Downsample.Kernel) / w.Stride + 1;
+        // The reference pads a causal convolution on the left by 2 * padding - output padding, with padding = (stride + 1) / 2 and output padding = stride % 2, which the first VoxCPM leaves out.
+        int leftPad = (w.Stride + 1) / 2 * 2 - (roundsUp ? 0 : w.Stride % 2), outT = (t + leftPad - w.Downsample.Kernel) / w.Stride + 1;
         x = HifiGanKernels.Conv1dStrided(x, w.Downsample.InChannels, t, w.Downsample.Weight, w.Downsample.Bias, w.Downsample.OutChannels, w.Downsample.Kernel, w.Stride, 1, leftPad, outT);
         return (x, outT);
     }
@@ -117,7 +117,7 @@ public static class VoxCpm2AudioVaeDecoder
         var scratch = new Scratch();
         foreach (var block in w.EncoderBlocks)
         {
-            (x, curT) = EncoderBlock(x, curT, block, scratch);
+            (x, curT) = EncoderBlock(x, curT, block, config.RoundsEncoderPaddingUp, scratch);
         }
         // Real fc_mu: kernel=3, stride=1 causal conv (padding = (kernel-1)/2 = 1, no output
         // padding) -- same formula as the residual units' own convs, output length unchanged.

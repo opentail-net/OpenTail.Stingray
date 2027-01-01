@@ -62,12 +62,11 @@ public static class VoxCpm2LocalEncoder
     /// `lmHiddenDim`-wide embedding space.</summary>
     public static float[] EncodePatch(VoxCpm2LocalEncoderWeights w, float[][] patchFeatures, int lmHiddenDim)
     {
-        if (patchFeatures.Length != PatchSize) throw new ArgumentException($"Expected {PatchSize} rows.", nameof(patchFeatures));
 
-        int seqLen = PatchSize + 1;
+        int frames = patchFeatures.Length, seqLen = frames + 1;
         var hidden = new float[seqLen][];
         hidden[0] = (float[])w.SpecialToken.Clone();
-        for (int i = 0; i < PatchSize; i++)
+        for (int i = 0; i < frames; i++)
             hidden[i + 1] = VoxCpm2MiniCpmBidirectionalStack.Linear(patchFeatures[i], w.InProjWeight, w.InProjBias, FeatDim, EncoderHiddenDim);
 
         hidden = VoxCpm2MiniCpmBidirectionalStack.Run(hidden, w.Layers, w.FinalNorm, seqLen);

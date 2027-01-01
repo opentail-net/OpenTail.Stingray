@@ -24,8 +24,8 @@ Owner, 2027-01-01: "that's a plan for us to improve on". The figures come from t
   - [x] First times of Phonon and F5-TTS: ours ahead in both ([table](2027-01-01-voices-ours-and-cpp.md)). Still to repeat on a quiet computer. F5-TTS is slow in both (9.5 and 14.3 s for a second of speech).
   - [x] Repeated in turn on 2027-01-01, Qwen3-TTS for the first time: Qwen3-TTS level, Phonon level or slightly ahead, F5-TTS ours ahead ([table](2027-01-01-voices-ours-and-cpp.md)).
   - [x] Parler: no fair comparison. CrispASR did not say our sentence and did not stop: 33 s of other words in 780 s, where ours takes 7.7 s for 3.6 s.
-  - [ ] Dia (CrispASR): ours 6.8 and 9.1 s for a second of speech; the C++ run was put off when the owner chose the new models first.
-- [ ] 3.3 Music and sounds ([table](2027-01-01-voices-ours-and-cpp.md#music)): Stable Audio 3 and ACE-Step were repeated in turn on 2027-01-01, ours ahead in both. Still to repeat: MusicGen.
+  - [ ] Dia (CrispASR): ours 6.8 and 9.1 s for a second of speech; the C++ run is put off (owner, 2027-01-01, evening: slow C++ timing can wait). A first try does not count: CrispASR stops at 200 steps, so one clip was silent and the other broke off after "tomorrow". `CRISPASR_DIA_MAX_STEPS=1000` lifts that. Ours said both sentences word for word, 6.2 and 6.5 s for a second of speech.
+- [x] 3.3 Music and sounds ([table](2027-01-01-voices-ours-and-cpp.md#music)): Stable Audio 3, ACE-Step and MusicGen were repeated in turn on 2027-01-01, ours ahead in all three.
   - [x] Found by it: **Stable Audio's last stage** took 14.1 s against 5.0 in audio.cpp. Now 1.5 to 2.0 s.
   - [x] Found by it: **ACE-Step's last stage** took 26.2 s against 19.5 (both while other work ran). Measured again: 9.0 s, so nothing was wrong.
 

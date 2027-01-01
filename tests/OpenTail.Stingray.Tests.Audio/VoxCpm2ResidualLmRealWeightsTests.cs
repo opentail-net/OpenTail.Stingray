@@ -20,13 +20,13 @@ public sealed class VoxCpm2ResidualLmRealWeightsTests : HeavyTestBase
         var lm = VoxCpm2ResidualLm.Load(source);
 
         var rng = new Random(11);
-        float[] RandEmbedding() => Enumerable.Range(0, VoxCpm2ResidualLm.HiddenDim)
+        float[] RandEmbedding() => Enumerable.Range(0, VoxCpm2Generator.HiddenDim)
             .Select(_ => (float)(rng.NextDouble() * 0.2 - 0.1)).ToArray();
 
         for (int step = 0; step < 3; step++)
         {
             var hidden = lm.Step(RandEmbedding());
-            Assert.Equal(VoxCpm2ResidualLm.HiddenDim, hidden.Length);
+            Assert.Equal(VoxCpm2Generator.HiddenDim, hidden.Length);
             Assert.All(hidden, v => Assert.True(float.IsFinite(v)));
         }
 

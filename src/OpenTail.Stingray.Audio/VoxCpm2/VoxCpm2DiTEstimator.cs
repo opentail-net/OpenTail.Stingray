@@ -1,3 +1,5 @@
+using System.Numerics.Tensors;
+
 namespace OpenTail.Stingray.Audio.VoxCpm2;
 
 /// <summary>
@@ -38,9 +40,9 @@ public static class VoxCpm2DiTEstimator
 
     /// <summary>
     /// One DiT estimator forward pass for a single CFG batch item. `x`/`cond` are
-    /// `[PatchSize][FeatDim]` (patch-major); `mu` is the real 2-row conditioning prefix (each row
-    /// `HiddenDim` wide -- `[currentLmDitHidden, residualDitHidden]` for the positive/conditional
-    /// branch, or a zeroed pair for the negative/unconditional CFG branch, per the caller).
+    /// `[PatchSize][FeatDim]` (patch-major); `mu` is the conditioning (each row `HiddenDim` wide): in VoxCPM2
+    /// two rows that stand before the time, `[currentLmDitHidden, residualDitHidden]`; in the first VoxCPM one row, added to
+    /// the time. The unconditional branch has zeros there.
     /// Returns `[PatchSize][FeatDim]` (patch-major), matching `x`'s own layout.
     /// </summary>
     public static float[][] Run(VoxCpm2DiTEstimatorWeights w, float[][] x, float[][] mu, float[][] cond, float timestep, float deltaTimestep) =>
@@ -50,11 +52,12 @@ public static class VoxCpm2DiTEstimator
     public static float[][][] Run(VoxCpm2DiTEstimatorWeights w, float[][] x, float[][][] mus, float[][] cond, float timestep, float deltaTimestep)
     {
         foreach (var mu in mus)
-            if (mu.Length != 2) throw new ArgumentException("Each mu must have exactly 2 rows.", nameof(mus));
+            if (mu.Length is not (1 or 2) || mu.Length != mus[0].Length) throw new ArgumentException("Each mu must have 1 row, or each 2.", nameof(mus));
 
-        var xProj = new float[PatchSize][];
-        var condProj = new float[PatchSize][];
-        for (int i = 0; i < PatchSize; i++)
+        int patchSize = x.Length, before = mus[0].Length == 1 ? 1 : 3;
+        var xProj = new float[patchSize][];
+        var condProj = new float[patchSize][];
+        for (int i = 0; i < patchSize; i++)
         {
             xProj[i] = VoxCpm2MiniCpmBidirectionalStack.Linear(x[i], w.InProjWeight, w.InProjBias, FeatDim, HiddenDim);
             condProj[i] = VoxCpm2MiniCpmBidirectionalStack.Linear(cond[i], w.CondProjWeight, w.CondProjBias, FeatDim, HiddenDim);
@@ -62,16 +65,24 @@ public static class VoxCpm2DiTEstimator
 
         float[] timeRow = w.TimeRow(timestep, deltaTimestep);
 
-        int seqLen = 2 + 1 + PatchSize + PatchSize;
+        int seqLen = before + patchSize + patchSize;
         var hidden = new float[mus.Length * seqLen][];
         for (int m = 0; m < mus.Length; m++)
         {
             int first = m * seqLen;
-            hidden[first] = mus[m][0];
-            hidden[first + 1] = mus[m][1];
-            hidden[first + 2] = timeRow;
-            for (int i = 0; i < PatchSize; i++) hidden[first + 3 + i] = condProj[i];
-            for (int i = 0; i < PatchSize; i++) hidden[first + 3 + PatchSize + i] = xProj[i];
+            if (before == 1)
+            {
+                hidden[first] = new float[HiddenDim];
+                TensorPrimitives.Add(timeRow, mus[m][0], hidden[first]);
+            }
+            else
+            {
+                hidden[first] = mus[m][0];
+                hidden[first + 1] = mus[m][1];
+                hidden[first + 2] = timeRow;
+            }
+            condProj.CopyTo(hidden, first + before);
+            xProj.CopyTo(hidden, first + before + patchSize);
         }
 
         hidden = VoxCpm2MiniCpmBidirectionalStack.Run(hidden, w.DecoderLayers, w.DecoderNorm, seqLen);
@@ -79,9 +90,9 @@ public static class VoxCpm2DiTEstimator
         var output = new float[mus.Length][][];
         for (int m = 0; m < mus.Length; m++)
         {
-            output[m] = new float[PatchSize][];
-            for (int i = 0; i < PatchSize; i++)
-                output[m][i] = VoxCpm2MiniCpmBidirectionalStack.Linear(hidden[m * seqLen + 3 + PatchSize + i], w.OutProjWeight, w.OutProjBias, HiddenDim, FeatDim);
+            output[m] = new float[patchSize][];
+            for (int i = 0; i < patchSize; i++)
+                output[m][i] = VoxCpm2MiniCpmBidirectionalStack.Linear(hidden[m * seqLen + before + patchSize + i], w.OutProjWeight, w.OutProjBias, HiddenDim, FeatDim);
         }
         return output;
     }

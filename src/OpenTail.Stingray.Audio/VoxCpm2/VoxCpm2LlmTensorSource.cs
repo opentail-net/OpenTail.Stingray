@@ -47,7 +47,7 @@ public sealed unsafe class VoxCpm2LlmTensorSource : IModelTensorSource, IDisposa
         AudioCppPackedTensorSource source,
         int numLayers, int hiddenDim, int numHeads, int numKvHeads, int headDim,
         int ffDim, int vocabSize, float ropeTheta, float rmsNormEps,
-        float embeddingScale, float residualScale, float logitScale)
+        float embeddingScale, float residualScale, float logitScale, float[]? ropeFactors = null)
     {
         _source = source;
 
@@ -94,11 +94,12 @@ public sealed unsafe class VoxCpm2LlmTensorSource : IModelTensorSource, IDisposa
         // tensor is, which `ForwardPass` divides the raw inverse RoPE frequency by per-pair
         // (`SimdKernels.BuildRopeTable`'s `inv /= freqFactors[i]`) -- the same division semantic
         // `VoxCpm2MiniCpmBidirectionalStack.Run` already uses for the local encoder/DiT.
-        if (headDim / 2 == VoxCpm2LocalEncoder.RopeShortFactor.Length)
+        float[] factors = ropeFactors ?? VoxCpm2LocalEncoder.RopeShortFactor;
+        if (headDim / 2 == factors.Length)
         {
             const string ropeFreqsName = "rope_freqs.weight";
             _byName[ropeFreqsName] = new GgufTensorInfo(ropeFreqsName, 1, [headDim / 2], DType.Float32, DataOffset: 0);
-            _syntheticData[ropeFreqsName] = VoxCpm2LocalEncoder.RopeShortFactor;
+            _syntheticData[ropeFreqsName] = factors;
         }
 
         _tensors = [.. _byName.Values];
