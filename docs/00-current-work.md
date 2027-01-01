@@ -8,11 +8,15 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 
 > **Completed sections moved (2026-11-25).** Sections A1, A6–A10, A16–A20, A22–A27, A31, B1, B2 and B4 were finished and have moved to [done/00-current-work-completed-items-2026-11.md](done/00-current-work-completed-items-2026-11.md). A5, A15, A28, A29 and A30 followed on 2026-12-22. A21 and A32 stay here.
 
-> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done, the audio.cpp ones with its version of 31 December: ours faster on 9 (MOSS Nano since 2027-01-01: 0.16 to 0.19, was 0.5), level on VoxCPM2 and Higgs, behind on Bark Small and Orpheus.
-> **Top of the list (owner, 2027-01-01): what made MOSS Nano three times faster, for the voices of the same shape:** XTTS-v2, Bark Small, Kyutai, then Chatterbox Turbo, VoxCPM2, MusicGen and AudioGen. [Checklist](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
-> [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
+> **THE ORDER (owner, 2027-01-01). Finish a step before the next; everything else waits.**
+> 1. [ ] **Speed, for the voices of MOSS Nano's shape:** [ ] Bark Small (begun), [ ] Kyutai, [ ] XTTS-v2, [ ] Chatterbox Turbo, [ ] VoxCPM2, [ ] MusicGen, [ ] AudioGen. [What to look for, and the results](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
+> 2. [ ] **Five new speech models:** [ ] Chatterbox, the original (half done, not committed), [ ] ZONOS3 Mini, [ ] Supertonic 3, [ ] Nemotron 3 Diarization, [ ] Cohere Transcribe 2. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
+> 3. [x] **The two known speech recognition mistakes** (items 33 and 34, FunASR's stream times first): fixed on 2026-12-31 already (`e7094d38`), [what was done](done/bugstofix-resolved-2026-12.md).
+>
+> Then the tiers under **Focus**.
 
-> **Five popular speech models (owner, 2027-01-01, next after the speed list above; Chatterbox is half done, not committed):** Chatterbox (the original), Nemotron 3 Diarization, Supertonic 3, Cohere Transcribe 2, ZONOS3 Mini. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
+> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done, the audio.cpp ones with its version of 31 December: ours faster on 9 (MOSS Nano since 2027-01-01: 0.16 to 0.19, was 0.5), level on VoxCPM2 and Higgs, behind on Bark Small and Orpheus.
+> [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
 ## Focus (2026-12-22)
 
@@ -23,7 +27,7 @@ and a Waiting list; no tier has a limit on how many items it holds (owner, 2026-
 
 | Tier | What belongs here | Items |
 |---|---|---|
-| **1. Now** | Anything that can hang, lose data or give a wrong answer | [Audio correctness items 33 and 34](1-correctness/bugstofix.md). Start with FunASR timestamps. The four ASR streaming window fixes and Qwen3-TTS seeded frame parity are [verified](done/bugstofix-resolved-2026-12.md). |
+| **1. Now** | Anything that can hang, lose data or give a wrong answer | [Open correctness items](1-correctness/bugstofix.md): one is left, the picture check of LLaVA-NeXT (15). Items 33 and 34, the four ASR streaming window fixes and Qwen3-TTS seeded frame parity are [done](done/bugstofix-resolved-2026-12.md). |
 | **2. Finish Qwen4** | What a user of the chat model notices | All open Qwen4 items: [open work plan](4-performance/2026-12-29-qwen4-open-work-plan.md). Levers history: [Levers plan](4-performance/2026-12-11-qwen4-remaining-levers-plan.md): the thinking limit, the context size, the chat image model and the live checks are done (checked 2026-12-25). Smaller chunks for document collections (K) are done too (2026-12-25). Writing speed is at the memory's limit of this PC, 12.7 to 14.4 tokens a second with drafts (2026-12-25). Left: one fresh comparison with llama.cpp, which waits for the owner |
 | **3. Spread the gains** | Gains already proven on Qwen4 | [Lessons plan](4-performance/2026-12-22-qwen4-lessons-for-other-models-plan.md) |
 | **4. Text to speech** | Any TTS work: quality, speed and new voices or engines | [Voices to repair, by the owner's ear](3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md) (first: VibeVoice 7B, Fish Speech, Bark Small, Dia, Parler, in that order; then a performance pass over the picture, clip and sound models); [Qwen4 with a voice](3-product-and-runtime/2026-12-22-qwen4-voice-plan.md) (listening with Parakeet v3, heard sooner, sharing the processor, a steady voice, a full voice chat); [Bark](3-product-and-runtime/2026-12-18-bark-tts-plan.md) (the Q8 default, open findings); [voices without a command](3-product-and-runtime/2026-12-26-voices-without-a-command-plan.md) (all five have one and work beside Qwen4; left: unloading a voice that is no longer used, VibeVoice 7B); CosyVoice3 step count (item 10 below); new engines from the [uncovered TTS list](reference/tts-uncovered-candidates.md) and the [port wave](2-coverage/2026-11-28-llama-cpp-port-wave-plan.md) (18 to 21). TTS on a graphics card stays under Waiting ([checklist](4-performance/audio/080-tts-asr-gpu-residency-checklist.md)) |

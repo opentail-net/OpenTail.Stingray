@@ -9,12 +9,14 @@ Facts come from the models' own pages and files on Hugging Face and from the sou
 | # | Model | What we gain | New work | Download for the port |
 |---|---|---|---|---|
 | 1 | **Chatterbox, the original** (multilingual v3) | the most used voice we lack (4.7 million downloads a month); 23 languages; voice copying | medium: the sound half is largely our Turbo code | 3.2 GB (`t3_mtl23ls_v3` 2.14, `s3gen_v3` 1.06, `ve` 0.006) |
-| 2 | **Nemotron 3 Diarization** | who speaks when, for up to 8 people, beside any transcriber | small network; the speaker memory is the hard part | 0.4 GB, or 0.1 GB in 8 bits |
+| 2 | **ZONOS3 Mini** | speech in 43 languages, voice copying | large: the most parts that we do not have | 1.2 GB (backbone 0.66, decoder 0.45, speaker 0.05) |
 | 3 | **Supertonic 3** | small, fast speech in 31 languages, 10 voices | small: four networks of ordinary layers | 0.4 GB (ONNX), or 0.19 GB in 8 bits |
-| 4 | **Cohere Transcribe 2.0**, Nano first, then 2B | speech to text in 14 languages with word times | medium: a Conformer and a small decoder | 0.9 GB (Nano), 4.3 GB (2B) |
-| 5 | **ZONOS3 Mini** | speech in 43 languages, voice copying | large: the most parts that we do not have | 1.2 GB (backbone 0.66, decoder 0.45, speaker 0.05) |
+| 4 | **Nemotron 3 Diarization** | who speaks when, for up to 8 people, beside any transcriber | small network; the speaker memory is the hard part | 0.4 GB, or 0.1 GB in 8 bits |
+| 5 | **Cohere Transcribe 2.0**, Nano first, then 2B | speech to text in 14 languages with word times | medium: a Conformer and a small decoder | 0.9 GB (Nano), 4.3 GB (2B) |
 
-One model at a time, each finished (checked, wired, timed, tidied) before the next. Any order works: no model needs another one.
+The order is the owner's (2027-01-01); the sections below keep the numbers they were written with. They come after the [speed list](../00-current-work.md).
+
+One model at a time, each finished (checked, wired, timed, tidied) before the next. No model needs another one.
 
 **Disk:** F: has 8 GB free and C: 31 GB (2027-01-01). All five with Cohere Nano are about 6 GB; the 2B needs 4.3 GB more. Download one model at a time to `F:\_models`, and look at the free space first.
 
@@ -164,5 +166,5 @@ Left out: copying a voice through its codes as well (its encoder is a further 4 
 
 ## Decisions for the owner
 
-- [x] The order: as above, started with Chatterbox (2027-01-01).
+- [x] The order: Chatterbox, ZONOS3 Mini, Supertonic 3, Nemotron 3 Diarization, Cohere Transcribe 2, after the speed list (2027-01-01).
 - [ ] Cohere: is Nano enough, or is the 2B wanted as well? Until told otherwise: Nano first, then the 2B.
