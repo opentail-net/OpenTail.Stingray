@@ -19,7 +19,7 @@ namespace OpenTail.Stingray.Audio.MossTts;
 /// codebase's existing `OpenTail.Stingray.Engine.Sampler` (same real HF-style formula the
 /// reference's own `HfSampler` implements: temperature scaling, top-k, softmax, top-p) --
 /// `options: null` (the default everywhere this was already called) preserves the exact previous
-/// argmax-only behavior byte-for-byte. The text-side 2-way choice (<see cref="PredictTextChoice"/>)
+/// argmax-only behavior. The text-side 2-way choice (<see cref="ChooseText"/>)
 /// is drawn as in the reference when a random source is given, at its temperature of 1.5.</para>
 /// </summary>
 public static class MossTtsLocalFrameDecoder
@@ -28,39 +28,15 @@ public static class MossTtsLocalFrameDecoder
     private const double TextTemperature = 1.5;
 
     /// <summary>
-    /// Runs the text-side sub-decision for one frame: returns
-    /// <see cref="MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId"/> (continue) or
-    /// <see cref="MossTtsGlobalTransformerWeights.AudioEndTokenId"/> (stop), by argmax over just
-    /// those two candidate logits, or drawn between them when <paramref name="rng"/> is given.
+    /// Goes on (<see cref="MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId"/>) or ends (<see cref="MossTtsGlobalTransformerWeights.AudioEndTokenId"/>): the likelier of the
+    /// two after the local transformer's first row, or drawn between them when <paramref name="rng"/> is given.
     /// </summary>
-    public static unsafe int PredictTextChoice(
-        MossTtsGlobalTransformerWeights g,
-        MossTtsLocalTransformerWeights l,
-        float[] globalHidden,
-        Random? rng = null)
+    internal static int ChooseText(MossTtsGlobalTransformerWeights g, float[] hidden, Random? rng = null)
     {
-        var hiddenOut = MossTtsGlobalTransformer.RunTransformerStack(
-            [globalHidden],
-            l.Layers,
-            l.FinalNormWeight,
-            l.FinalNormBias);
-
-        const int dim = MossTtsGlobalTransformerWeights.HiddenDim;
-        int assistantIdx = MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId;
-        int endIdx = MossTtsGlobalTransformerWeights.AudioEndTokenId;
-
-        float assistantLogit;
-        float endLogit;
-        fixed (float* h = hiddenOut[0], w = g.TextLmHeadWeight)
-        {
-            assistantLogit = SimdKernels.DotF32(h, w + (long)assistantIdx * dim, dim);
-            endLogit = SimdKernels.DotF32(h, w + (long)endIdx * dim, dim);
-        }
-
-        bool goesOn = rng is null ? assistantLogit >= endLogit : rng.NextDouble() * (1 + Math.Exp((endLogit - assistantLogit) / TextTemperature)) < 1;
-        return goesOn
-            ? MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId
-            : MossTtsGlobalTransformerWeights.AudioEndTokenId;
+        const int on = MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId, end = MossTtsGlobalTransformerWeights.AudioEndTokenId;
+        float onLogit = TensorPrimitives.Dot(g.TextLmHead.Row(on), hidden), endLogit = TensorPrimitives.Dot(g.TextLmHead.Row(end), hidden);
+        bool goesOn = rng is null ? onLogit >= endLogit : rng.NextDouble() * (1 + Math.Exp((endLogit - onLogit) / TextTemperature)) < 1;
+        return goesOn ? on : end;
     }
 
     /// <summary>
@@ -80,32 +56,23 @@ public static class MossTtsLocalFrameDecoder
         if (activeCodebooks <= 0 || activeCodebooks > MossTtsGlobalTransformerWeights.NumCodebooks)
             throw new ArgumentOutOfRangeException(nameof(activeCodebooks));
 
-        int bestText = PredictTextChoice(g, l, globalHidden, options is null ? null : rng);
-        if (bestText == MossTtsGlobalTransformerWeights.AudioEndTokenId)
+        using var writing = SimdKernels.ForWriting(); // the output heads too, and the pool stays awake between the rows
+        // One row after another through the local transformer: the global hidden state, which decides whether the speech goes on, then the slot token, then each code.
+        localCache ??= new MossTtsGlobalKvCache(maxCapacity: MossTtsGlobalTransformerWeights.NumCodebooks + 1, numLayers: l.Layers.Length);
+        localCache.Length = 0;
+        float[] Row(float[] x) => MossTtsGlobalTransformer.Forward(x, 1, l.Layers, l.FinalNormWeight, l.FinalNormBias, localCache);
+
+        int text = ChooseText(g, Row([.. globalHidden]), options is null ? null : rng);
+        if (text == MossTtsGlobalTransformerWeights.AudioEndTokenId)
             return null;
 
+        const int dim = MossTtsGlobalTransformerWeights.HiddenDim;
         var frame = new int[MossTtsGlobalTransformerWeights.NumCodebooks];
         Array.Fill(frame, MossTtsGlobalTransformerWeights.AudioPadTokenId);
-
-        var textEmb = MossTtsGlobalTransformer.EmbedRow(g.TextEmbedding, bestText, MossTtsGlobalTransformerWeights.HiddenDim);
-
-        localCache ??= new MossTtsGlobalKvCache(maxCapacity: MossTtsGlobalTransformerWeights.NumCodebooks + 4, numLayers: l.Layers.Length);
-        localCache.Length = 0;
-
-        float[] lastHidden = MossTtsGlobalTransformer.ForwardPrefillRows([globalHidden, textEmb], l.Layers, l.FinalNormWeight, l.FinalNormBias, localCache);
-
         for (int q = 0; q < activeCodebooks; q++)
         {
-            if (q > 0)
-            {
-                var prevAudioEmb = MossTtsGlobalTransformer.EmbedRow(g.AudioEmbeddings[q - 1], frame[q - 1], MossTtsGlobalTransformerWeights.HiddenDim);
-                lastHidden = MossTtsGlobalTransformer.ForwardStepRow(prevAudioEmb, l.Layers, l.FinalNormWeight, l.FinalNormBias, localCache);
-            }
-
-            int codebookSize = MossTtsGlobalTransformerWeights.AudioCodebookSize;
-            var logits = MossTtsGlobalTransformer.Linear(
-                lastHidden, l.AudioLmHeads[q], bias: [],
-                MossTtsGlobalTransformerWeights.HiddenDim, codebookSize);
+            float[] hidden = Row(q == 0 ? g.TextEmbedding.Row(text) : g.AudioEmbeddings[q - 1].AsSpan(frame[q - 1] * dim, dim).ToArray());
+            float[] logits = l.AudioLmHeads[q].Apply(hidden);
 
             int best;
             if (options is null)

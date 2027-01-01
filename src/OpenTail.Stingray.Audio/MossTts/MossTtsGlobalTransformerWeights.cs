@@ -11,18 +11,40 @@ namespace OpenTail.Stingray.Audio.MossTts;
 /// </summary>
 public sealed class MossTtsGlobalTransformerLayerWeights
 {
+    private const int Dim = MossTtsGlobalTransformerWeights.HiddenDim, Wide = MossTtsGlobalTransformerWeights.IntermediateDim;
+
     public required float[] Ln1Weight { get; init; }
     public required float[] Ln1Bias { get; init; }
-    public required float[] CAttnWeight { get; init; } // [3*HiddenDim, HiddenDim]
+    public required DenseMatrix CAttn { get; init; }  // [3 * HiddenDim, HiddenDim]: q, k and v
     public required float[] CAttnBias { get; init; }
-    public required float[] CProjWeight { get; init; } // [HiddenDim, HiddenDim]
+    public required DenseMatrix CProj { get; init; }  // [HiddenDim, HiddenDim]
     public required float[] CProjBias { get; init; }
     public required float[] Ln2Weight { get; init; }
     public required float[] Ln2Bias { get; init; }
-    public required float[] FcInWeight { get; init; }  // [IntermediateDim, HiddenDim]
+    public required DenseMatrix FcIn { get; init; }   // [IntermediateDim, HiddenDim]
     public required float[] FcInBias { get; init; }
-    public required float[] FcOutWeight { get; init; } // [HiddenDim, IntermediateDim]
+    public required DenseMatrix FcOut { get; init; }  // [HiddenDim, IntermediateDim]
     public required float[] FcOutBias { get; init; }
+
+    /// <summary>The layer named <paramref name="prefix"/>. The global and the local transformer have the same kind.</summary>
+    internal static MossTtsGlobalTransformerLayerWeights Load(string prefix, Func<string, float[]> get, Func<string, int, int, DenseMatrix> matrix) => new()
+    {
+        Ln1Weight = get($"{prefix}.ln_1.weight"),
+        Ln1Bias = get($"{prefix}.ln_1.bias"),
+        CAttn = matrix($"{prefix}.attn.c_attn.weight", 3 * Dim, Dim),
+        CAttnBias = get($"{prefix}.attn.c_attn.bias"),
+        CProj = matrix($"{prefix}.attn.c_proj.weight", Dim, Dim),
+        CProjBias = get($"{prefix}.attn.c_proj.bias"),
+        Ln2Weight = get($"{prefix}.ln_2.weight"),
+        Ln2Bias = get($"{prefix}.ln_2.bias"),
+        FcIn = matrix($"{prefix}.mlp.fc_in.weight", Wide, Dim),
+        FcInBias = get($"{prefix}.mlp.fc_in.bias"),
+        FcOut = matrix($"{prefix}.mlp.fc_out.weight", Dim, Wide),
+        FcOutBias = get($"{prefix}.mlp.fc_out.bias"),
+    };
+
+    /// <summary>Matrices as floats, for weights that do not come from a file.</summary>
+    internal static Func<string, int, int, DenseMatrix> Floats(Func<string, float[]> get) => (name, outDim, inDim) => DenseMatrix.Create(get(name), outDim, inDim, DensePrecision.Float32);
 }
 
 /// <summary>
@@ -57,48 +79,35 @@ public sealed class MossTtsGlobalTransformerWeights
     public const float LayerNormEps = 1e-5f;
     public const float RopeBase = 10000f;
 
-    public float[] TextEmbedding { get; }        // [VocabSize, HiddenDim]
+    public DenseMatrix TextEmbedding { get; }     // [VocabSize, HiddenDim]
     public float[][] AudioEmbeddings { get; }     // [NumCodebooks][AudioCodebookSize, HiddenDim]
     public MossTtsGlobalTransformerLayerWeights[] Layers { get; } = new MossTtsGlobalTransformerLayerWeights[NumLayers];
     public float[] FinalNormWeight { get; }
     public float[] FinalNormBias { get; }
-    public float[] TextLmHeadWeight { get; }      // [VocabSize, HiddenDim], no bias (tied embedding checkpoint)
+    public DenseMatrix TextLmHead { get; }        // [VocabSize, HiddenDim], no bias (tied embedding checkpoint)
 
-    public MossTtsGlobalTransformerWeights(AudioCppPackedTensorSource source) : this(source.GetTensor)
+    /// <summary>The matrices stay in the 8 bits that the file has them in.</summary>
+    public MossTtsGlobalTransformerWeights(AudioCppPackedTensorSource source) : this(source.GetTensor, source.GetStepMatrix)
     {
     }
 
     /// <summary>Test-friendly overload taking a raw name-&gt;tensor getter (avoids needing a real GGUF
     /// for synthetic-weight structural tests).</summary>
-    public MossTtsGlobalTransformerWeights(Func<string, float[]> get)
+    public MossTtsGlobalTransformerWeights(Func<string, float[]> get) : this(get, MossTtsGlobalTransformerLayerWeights.Floats(get))
     {
-        TextEmbedding = get("model_weights/transformer.wte.weight");
+    }
+
+    private MossTtsGlobalTransformerWeights(Func<string, float[]> get, Func<string, int, int, DenseMatrix> matrix)
+    {
+        TextEmbedding = matrix("model_weights/transformer.wte.weight", VocabSize, HiddenDim);
         AudioEmbeddings = new float[NumCodebooks][];
         for (int q = 0; q < NumCodebooks; q++)
             AudioEmbeddings[q] = get($"model_weights/audio_embeddings.{q}.weight");
 
-        for (int l = 0; l < NumLayers; l++)
-        {
-            string p = $"model_weights/transformer.h.{l}";
-            Layers[l] = new MossTtsGlobalTransformerLayerWeights
-            {
-                Ln1Weight = get($"{p}.ln_1.weight"),
-                Ln1Bias = get($"{p}.ln_1.bias"),
-                CAttnWeight = get($"{p}.attn.c_attn.weight"),
-                CAttnBias = get($"{p}.attn.c_attn.bias"),
-                CProjWeight = get($"{p}.attn.c_proj.weight"),
-                CProjBias = get($"{p}.attn.c_proj.bias"),
-                Ln2Weight = get($"{p}.ln_2.weight"),
-                Ln2Bias = get($"{p}.ln_2.bias"),
-                FcInWeight = get($"{p}.mlp.fc_in.weight"),
-                FcInBias = get($"{p}.mlp.fc_in.bias"),
-                FcOutWeight = get($"{p}.mlp.fc_out.weight"),
-                FcOutBias = get($"{p}.mlp.fc_out.bias"),
-            };
-        }
+        for (int l = 0; l < NumLayers; l++) Layers[l] = MossTtsGlobalTransformerLayerWeights.Load($"model_weights/transformer.h.{l}", get, matrix);
 
         FinalNormWeight = get("model_weights/transformer.ln_f.weight");
         FinalNormBias = get("model_weights/transformer.ln_f.bias");
-        TextLmHeadWeight = get("model_weights/text_lm_head.weight");
+        TextLmHead = matrix("model_weights/text_lm_head.weight", VocabSize, HiddenDim);
     }
 }

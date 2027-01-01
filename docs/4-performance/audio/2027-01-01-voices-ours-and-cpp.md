@@ -17,7 +17,7 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | VibeVoice 7B, Q8_0 | 7.1 | 9.89 | **ours, 1.4 times** | audio.cpp | 64.6 s for 6.53 s (seed 1), one sentence, its first words wrong |
 | VoxCPM2, Q8_0 | 2.5 to 2.9 | 3.04 and 3.03 | level, ours slightly ahead | audio.cpp | 12.6 s for 4.16 s, 13.1 s for 4.32 s |
 | Higgs Audio v3 4B, Q8_0 | 2.89 | 3.06 and 3.16 | level, ours slightly ahead | audio.cpp | 12.2 s for 4.00 s, 12.9 s for 4.08 s |
-| MOSS Nano 100M, Q8_0 | 0.48 to 0.50 (2027-01-01) | 0.20 and 0.20, seed 1: 0.23 and 0.22 | **C++, 2.1 to 2.5 times** | audio.cpp | 0.65 s for 3.20 s, twice; 0.87 s for 3.84 s, 0.75 s for 3.36 s |
+| MOSS Nano 100M, Q8_0 | **0.16 to 0.19** (2027-01-01; 0.49 to 0.55 that morning) | 0.20 to 0.24 | **ours, about 1.3 times** | audio.cpp | 12 runs, in turn with ours: 0.67 to 0.91 s for 3.20 to 3.84 s |
 | Bark Small | 4.07 and 4.52 (2027-01-01), full precision | 2.77 and 2.77, Q8_0 | **C++, 1.5 to 1.6 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
 
 Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
@@ -32,18 +32,33 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
 
 ## What the gaps show
 
-- **MOSS Nano: audio.cpp made it about 16 times faster** between its versions of 5 September (3.32 and 3.73) and 31 December 2026, and passed us. The words are right in all four of its clips. Its other voices
+- **MOSS Nano: closed on 2027-01-01, ours is now ahead.** audio.cpp had made it about 16 times faster between its versions of 5 September (3.32 and 3.73) and 31 December 2026, and passed us. Its other voices
   moved by no more than about a fifth, up or down.
-  - *What it changed:* the old version kept nothing between frames and read the prompt and all speech so far again for each one; in the small network that writes the 16 codes of a frame it also began again for every code. The new one has a key/value cache in both
+  - *What audio.cpp changed:* the old version kept nothing between frames and read the prompt and all speech so far again for each one; in the small network that writes the 16 codes of a frame it also began again for every code. The new one has a key/value cache in both
     (`global_transformer.cpp`, `local_frame_decoder.cpp`). We have had both caches since September.
-  - *Where the time goes now*, for 40 frames (3.2 s of speech), processor, 8 threads:
+  - *What we changed:* (1) both networks calculate with the file's own 8 bits (`DenseMatrix.FromQ8`) and round their inputs to 8 bits, as audio.cpp does, where we unpacked about 340 MB and 570 MB of floats for every frame; (2) a whole frame is written with the thread pool
+    awake (`SimdKernels.ForWriting`); (3) the go-on question no longer reads its row twice; (4) the sound goes through the codec layer that Fish Speech and Qwen3-TTS use (`CodecTransformerKernels`), with a position table, where ours had turned, normed and bent every row on one thread.
+  - *40 frames (3.2 s of speech), processor, in a program that has already run once:*
 
-    | Stage | audio.cpp, September | audio.cpp, 31 December | Ours |
+    | Stage | Before | After change 1, 3, 4 | audio.cpp, 31 December |
     |---|---|---|---|
-    | The codes | 21.2 s for 63 frames | 0.57 and 0.59 s | about 0.99 s: prompt 0.15, large network 0.42, small network 0.42 |
-    | The sound | 0.26 s for 63 frames | 0.14 s | 0.41 to 0.44 s |
-  - *Why we are slower:* the file holds 8-bit weights and audio.cpp calculates with them; we unpack them to floats. That is about 340 MB to read for each frame in the large network and 570 MB in the small one, near what the memory can deliver in the 10.5 ms that each takes.
-  - **Next speed job:** [ ] both networks in the file's own 8 bits; [ ] find out why the sound takes three times as long; [ ] the position waves from a table (now computed anew for every layer, 12 to 19 µs each time, about 4%). Keep only what is measured faster with the same words.
+    | Prompt | 192 to 205 ms | 56 to 59 ms | |
+    | Large network | 447 ms | 125 ms | |
+    | Small network, 16 codes | 495 to 506 ms | 146 to 167 ms | |
+    | The codes together | about 1140 ms | about 340 ms | 570 and 590 ms |
+    | The sound | 439 to 453 ms | 84 to 85 ms | 140 ms |
+  - *Whole clips*, both sentences, seeds 42 and 1, three rounds: started anew each time 0.49 to 0.55 before, 0.17 to 0.21 after changes 1, 3 and 4, 0.16 to 0.19 with change 2. In a program that stays open (a server) 0.52 before, 0.12 after. Highest memory 0.93 to 1.01 GB before, 0.63 to 0.69 GB after.
+    The sound of a long clip (24 s) takes 1.07 s where it took 8.9 s.
+  - *Is it as good?* The sound stage gives the same samples for the same codes, to 0.000003 over 3.2 s and 0.00005 over 24 s. The networks' results move a little with the rounding, so a seed says the sentence differently than before. Twelve clips each (six seeds, both sentences), exact words by
+    Whisper base: ours now 10, ours before 8, audio.cpp 11; by Whisper medium ours now 11. The test against audio.cpp's own first logits and token passes.
+- **Next (owner, 2027-01-01, top of the list): the same for the voices of the same shape.** Found by reading the code; nothing here is measured yet. For each: times and highest memory before and after, words checked, and a change stays only if it is measured faster.
+  - [ ] **XTTS-v2**: the same kind of network (GPT-2, step by step), all in floats, pool not kept awake. Its checkpoint was not found in the model folders.
+  - [ ] **Bark Small**: same kind and width; 8 bits exist but are off by default, pool not kept awake.
+  - [ ] **Kyutai**: a small network runs 32 times a frame, pool not kept awake.
+  - [ ] **Chatterbox Turbo**: matrices compressed already; pool not kept awake.
+  - [ ] **VoxCPM2**: its residual network reads 8 bits in place; the step projection is in floats; pool not kept awake in either.
+  - [ ] **MusicGen and AudioGen** (music and sounds, one shared network): floats, pool not kept awake. No checkpoint found in the model folders.
+  - Not of this shape: Orpheus, NeuTTS, Qwen3-TTS, Higgs and VibeVoice write with the main engine, which does both already; Kokoro, Piper and MeloTTS do not write step by step.
 - **Bark Small.** Our own 8-bit mode (`STINGRAY_TTS_BARK_Q8=1`, off by default) takes 2.87 (34.5 s for 11.99 s, its second sentence missing) and 3.27 (16.8 s for 5.13 s), against 4.07 and 4.52 in full precision and CrispASR's 2.77.
   CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 4 GB (3.4 GB in the 8-bit mode). The two are not the same file, and its words were wrong or missing in both clips, where ours were right.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
@@ -60,6 +75,6 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
   (expression). VoxCPM2 and OmniVoice were compared on a sentence of their own, see the [log](../PerformanceLeague-LOG.md).
 - **C++:** `audiocpp_cli --backend cpu --threads 8 --metrics`, its own `wall_ms`, the same model file as ours, seed 42. One run a sentence.
   `examples/CrispASR`, revision `f9678a44`, `--gpu-backend cpu -t 8`, from the end of loading to the finished file by its log; `examples/s2.cpp`, revision `bf17508`, 8 threads, the times it prints.
-- **Words:** ours of MOSS Nano were read by Whisper medium (the base model misheard two words of them). Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MOSS Nano, MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct.
+- **Words:** Whisper base reads the C++ clips back correctly, except those of VibeVoice 1.5B and 7B, Piper, MeloTTS and Bark Small. Ours were checked for MeloTTS, Chatterbox Turbo, Orpheus and Bark Small, and are correct; for MOSS Nano see above.
 - **Ours** are the times on the cards (narration, seed 42 where the voice takes one), from December 2026, unless a date says otherwise. They were not taken on the same day as the C++ ones. Some cards carry older, slower times: MeloTTS says 2.27, Chatterbox Turbo 2.01, Orpheus 7.7 and Bark Small 4.8; for these four today's times are used.
 - A voice says a sentence at its own pace, so compare the time for each second of speech and not the seconds alone. Differences below a fifth mean little.

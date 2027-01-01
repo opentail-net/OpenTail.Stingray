@@ -49,27 +49,19 @@ public static class MossTtsAudioCodecEncoder
 
         // Real stereo interleave (channel-fastest), zero-padded to a whole number of frames --
         // exact inverse of the decoder's de-interleave.
-        var hidden = new float[interleaved][];
-        for (int i = 0; i < perChannel; i++)
-        {
-            hidden[channels * i] = [i < rawPerChannel ? audio.Left[i] : 0f];
-            hidden[channels * i + 1] = [i < rawPerChannel ? audio.Right[i] : 0f];
-        }
+        var hidden = new float[interleaved];
+        for (int i = 0; i < rawPerChannel; i++) (hidden[channels * i], hidden[channels * i + 1]) = (audio.Left[i], audio.Right[i]);
 
+        int width = 1;
         foreach (var stage in encoderWeights.Stages)
         {
-            var downsampled = MossTtsAudioCodecDecoder.PatchDownsample(hidden, stage.Patch);
-            hidden = MossTtsAudioCodecDecoder.RunTransformerStage(downsampled, stage);
+            hidden = MossTtsAudioCodecDecoder.RunTransformerStage(MossTtsAudioCodecDecoder.PatchDownsample(hidden, width, stage.Patch), stage);
+            width = stage.OutputDim;
         }
-        hidden = MossTtsAudioCodecDecoder.PatchDownsample(hidden, MossTtsAudioCodecEncoderWeights.EncoderFinalPatch);
+        hidden = MossTtsAudioCodecDecoder.PatchDownsample(hidden, width, MossTtsAudioCodecEncoderWeights.EncoderFinalPatch);
 
-        // hidden is now [outputSteps][CodeDim] feature-last -- flatten to frame-major for the
-        // quantizer, truncated to the real valid frame count (matches the reference's own
-        // `latent.resize(valid_frames * kCodeDim)`).
-        int codeDim = MossTtsAudioCodecQuantizerWeights.CodeDim;
-        var latentFrameMajor = new float[validFrames * codeDim];
-        for (int f = 0; f < validFrames; f++)
-            Array.Copy(hidden[f], 0, latentFrameMajor, f * codeDim, codeDim);
+        // hidden is now [outputSteps, CodeDim]; only the whole frames count (the reference's own `latent.resize(valid_frames * kCodeDim)`).
+        var latentFrameMajor = hidden[..(validFrames * MossTtsAudioCodecQuantizerWeights.CodeDim)];
 
         return quantizerWeights.Encode(latentFrameMajor, validFrames);
     }

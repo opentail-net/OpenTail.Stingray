@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Audio.Primitives;
 using System;
 using OpenTail.Stingray.Audio.MossTts;
 using Xunit;
@@ -21,7 +22,7 @@ public sealed class MossTtsFastTests
         // Frame 1:
         input[1] = [30f, 31f, 32f, 40f, 41f, 42f];
 
-        var output = MossTtsAudioCodecDecoder.PatchUpsample(input, patch);
+        float[][] output = [.. MossTtsAudioCodecDecoder.PatchUpsample([.. input.SelectMany(row => row)], packed, patch).Chunk(expectedChannels)];
 
         Assert.Equal(frames * patch, output.Length); // 6 rows
         for (int i = 0; i < output.Length; i++)
@@ -62,7 +63,7 @@ public sealed class MossTtsFastTests
         input[0] = [0.5f, -0.5f]; // left0, right0
         input[1] = [0.8f, -0.8f]; // left1, right1
 
-        var output = MossTtsAudioCodecDecoder.PatchUpsample(input, patch: 2);
+        float[][] output = [.. MossTtsAudioCodecDecoder.PatchUpsample([.. input.SelectMany(row => row)], packed: 2, patch: 2).Chunk(1)];
 
         Assert.Equal(4, output.Length);
         Assert.Equal([0.5f], output[0]);
@@ -113,5 +114,25 @@ public sealed class MossTtsFastTests
     {
         Assert.Throws<ArgumentException>(() =>
             MossTtsPromptBuilder.BuildZeroShotPrompt(null!, ""));
+    }
+
+    [Fact]
+    public void AMatrixIn8Bits_IsTheSame_TakenFromTheFileOrRoundedHere()
+    {
+        const int outDim = 5, inDim = 64;
+        var rng = new Random(3);
+        float[] Random(int n) => [.. Enumerable.Range(0, n).Select(_ => (float)(rng.NextDouble() - 0.5))];
+        float[] weight = Random(outDim * inDim), x = Random(2 * inDim);
+
+        var stored = DenseMatrix.FromQ8(Q8_0WeightQuantizer.Quantize(weight, outDim, inDim), outDim, inDim);
+
+        Assert.Equal(DenseMatrix.Create(weight, outDim, inDim, DensePrecision.Q8).Apply(x[..inDim]), stored.Apply(x[..inDim]));
+        for (int row = 0; row < outDim; row++)
+        {
+            float[] values = stored.Row(row);
+            for (int i = 0; i < inDim; i++) Assert.Equal(weight[row * inDim + i], values[i], tolerance: 0.0025f); // half a step of 0.5 / 127, and a little
+        }
+        Assert.Throws<ArgumentException>(() => DenseMatrix.FromQ8(new byte[10], outDim, inDim));
+        Assert.Throws<ArgumentOutOfRangeException>(() => stored.Row(outDim));
     }
 }

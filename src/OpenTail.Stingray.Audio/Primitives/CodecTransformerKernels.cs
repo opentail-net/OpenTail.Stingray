@@ -4,8 +4,9 @@ using OpenTail.Stingray.Cpu;
 namespace OpenTail.Stingray.Audio.Primitives;
 
 /// <summary>
-/// The transformer inside a speech codec's decoder, over whole utterances [t, dim]: RMSNorm, causal sliding-window attention with RoPE, LayerScale,
-/// RMSNorm, SwiGLU, LayerScale. Used by QwenTTS (half-split RoPE, separate q, k and v) and Fish Speech (interleaved RoPE, fused qkv).
+/// The transformer inside a speech codec, over whole utterances [t, dim]: norm, causal sliding-window attention with RoPE, LayerScale, norm, feed-forward,
+/// LayerScale. With RMSNorm and SwiGLU in QwenTTS (half-split RoPE, separate q, k and v) and Fish Speech (interleaved RoPE, fused qkv), with LayerNorm
+/// and GELU in MOSS-TTS-Nano (interleaved, fused).
 /// </summary>
 internal static class CodecTransformerKernels
 {
@@ -13,17 +14,50 @@ internal static class CodecTransformerKernels
     internal readonly record struct LayerWeights(float[] AttnNorm, float[] Q, float[]? K, float[]? V, float[] O, float[] AttnScale,
         float[] FfnNorm, float[] Gate, float[] Up, float[] Down, float[] FfnScale);
 
+    /// <summary>One layer's weights with LayerNorm and GELU, linear ones [out, in]; <see cref="Q"/> holds q, k and v fused.</summary>
+    internal readonly record struct GeluLayerWeights(float[] AttnNorm, float[] AttnNormBias, float[] Q, float[] O, float[] AttnScale,
+        float[] FfnNorm, float[] FfnNormBias, float[] Up, float[] Down, float[] FfnScale);
+
+    /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it.</summary>
+    internal static void GeluLayer(float[] x, int t, in GeluLayerWeights w, int heads, int headDim, int window, float eps, in Rope rope)
+    {
+        int dim = w.AttnNorm.Length, ffn = w.Up.Length / dim;
+        var normed = new float[t * dim];
+        RowKernels.LayerNormRows(x, normed, t, dim, w.AttnNorm, w.AttnNormBias, eps);
+        Attend(x, normed, t, w.Q, null, null, w.O, w.AttnScale, heads, headDim, window, rope);
+
+        RowKernels.LayerNormRows(x, normed, t, dim, w.FfnNorm, w.FfnNormBias, eps);
+        var up = Linear(normed, w.Up, t, dim, ffn);
+        SimdKernels.ParallelForCapped(0, t, i => ErfGelu.InPlace(up.AsSpan(i * ffn, ffn)));
+        AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
+    }
+
     /// <summary>One layer over <paramref name="x"/> [t, dim], in place. A token sees itself and the <paramref name="window"/> - 1 tokens before it.</summary>
     internal static void Layer(float[] x, int t, in LayerWeights w, int heads, int headDim, int window, float eps, in Rope rope)
     {
-        int dim = w.AttnNorm.Length, width = heads * headDim, ffn = w.Gate.Length / dim;
+        int dim = w.AttnNorm.Length, ffn = w.Gate.Length / dim;
         var normed = new float[t * dim];
         RowKernels.RmsNormRows(x, normed, t, dim, w.AttnNorm, eps);
+        Attend(x, normed, t, w.Q, w.K, w.V, w.O, w.AttnScale, heads, headDim, window, rope);
+
+        RowKernels.RmsNormRows(x, normed, t, dim, w.FfnNorm, eps);
+        var gate = Linear(normed, w.Gate, t, dim, ffn);
+        var up = Linear(normed, w.Up, t, dim, ffn);
+        TensorPrimitives.Multiply(up, gate, up);
+        TensorPrimitives.Sigmoid(gate, gate); // SiLU(gate) * up = sigmoid(gate) * gate * up
+        TensorPrimitives.Multiply(up, gate, up);
+        AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
+    }
+
+    /// <summary>x += attention(normed) * scale.</summary>
+    private static void Attend(float[] x, float[] normed, int t, float[] wq, float[]? wk, float[]? wv, float[] wo, float[] scale, int heads, int headDim, int window, in Rope rope)
+    {
+        int dim = scale.Length, width = heads * headDim;
         float[] q, k, v;
-        if (w.K is { } wk && w.V is { } wv) (q, k, v) = (Linear(normed, w.Q, t, dim, width), Linear(normed, wk, t, dim, width), Linear(normed, wv, t, dim, width));
+        if (wk is not null && wv is not null) (q, k, v) = (Linear(normed, wq, t, dim, width), Linear(normed, wk, t, dim, width), Linear(normed, wv, t, dim, width));
         else
         {
-            var fused = Linear(normed, w.Q, t, dim, 3 * width);
+            var fused = Linear(normed, wq, t, dim, 3 * width);
             (q, k, v) = (new float[t * width], new float[t * width], new float[t * width]);
             for (int i = 0; i < t; i++)
             {
@@ -38,15 +72,7 @@ internal static class CodecTransformerKernels
 
         var context = new float[t * width];
         PackedAttention.Run(q, k, v, context, t, t, heads, headDim, range: i => (Math.Max(0, i - window + 1), i + 1));
-        AddScaledRows(x, Linear(context, w.O, t, width, dim), w.AttnScale, t);
-
-        RowKernels.RmsNormRows(x, normed, t, dim, w.FfnNorm, eps);
-        var gate = Linear(normed, w.Gate, t, dim, ffn);
-        var up = Linear(normed, w.Up, t, dim, ffn);
-        TensorPrimitives.Multiply(up, gate, up);
-        TensorPrimitives.Sigmoid(gate, gate); // SiLU(gate) * up = sigmoid(gate) * gate * up
-        TensorPrimitives.Multiply(up, gate, up);
-        AddScaledRows(x, Linear(up, w.Down, t, ffn, dim), w.FfnScale, t);
+        AddScaledRows(x, Linear(context, wo, t, width, dim), scale, t);
     }
 
     internal static float[] Linear(float[] x, float[] weight, int rows, int inDim, int outDim)
@@ -84,17 +110,17 @@ internal static class CodecTransformerKernels
             }
         }
 
-        /// <summary>Turns every head of <paramref name="x"/> [t, heads * headDim] by its position.</summary>
-        internal void Apply(float[] x, int t, int heads)
+        /// <summary>Turns every head of <paramref name="x"/> [t, heads * headDim] by its position; the first row is at position <paramref name="first"/>.</summary>
+        internal void Apply(Span<float> x, int t, int heads, int first = 0)
         {
             int half = _headDim / 2, step = _interleaved ? 2 : 1, pair = _interleaved ? 1 : half;
             for (int p = 0; p < t; p++)
                 for (int h = 0; h < heads; h++)
                 {
-                    var head = x.AsSpan((p * heads + h) * _headDim, _headDim);
+                    var head = x.Slice((p * heads + h) * _headDim, _headDim);
                     for (int i = 0; i < half; i++)
                     {
-                        float a = head[i * step], b = head[i * step + pair], c = _cos[p * half + i], s = _sin[p * half + i];
+                        float a = head[i * step], b = head[i * step + pair], c = _cos[(first + p) * half + i], s = _sin[(first + p) * half + i];
                         head[i * step] = a * c - b * s;
                         head[i * step + pair] = a * s + b * c;
                     }

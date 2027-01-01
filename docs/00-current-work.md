@@ -8,10 +8,11 @@ As of 2026-11-08. This file is the entry point and the parent of the open work i
 
 > **Completed sections moved (2026-11-25).** Sections A1, A6–A10, A16–A20, A22–A27, A31, B1, B2 and B4 were finished and have moved to [done/00-current-work-completed-items-2026-11.md](done/00-current-work-completed-items-2026-11.md). A5, A15, A28, A29 and A30 followed on 2026-12-22. A21 and A32 stay here.
 
-> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done, the audio.cpp ones with its version of 31 December: ours faster on 8, level on VoxCPM2 and Higgs, behind on MOSS Nano (2.1 to 2.5 times, the next speed job), Bark Small and Orpheus.
+> **Our voices against the C++ programs (owner, 2027-01-01):** every voice should carry a C++ time beside ours, to show the gaps. 14 are done, the audio.cpp ones with its version of 31 December: ours faster on 9 (MOSS Nano since 2027-01-01: 0.16 to 0.19, was 0.5), level on VoxCPM2 and Higgs, behind on Bark Small and Orpheus.
+> **Top of the list (owner, 2027-01-01): what made MOSS Nano three times faster, for the voices of the same shape:** XTTS-v2, Bark Small, Kyutai, then Chatterbox Turbo, VoxCPM2, MusicGen and AudioGen. [Checklist](4-performance/audio/2027-01-01-voices-ours-and-cpp.md#what-the-gaps-show).
 > [Table](STATUS.md#our-voices-against-the-c-programs-2027-01-01), [details and the voices still to do](4-performance/audio/2027-01-01-voices-ours-and-cpp.md), [what audio.cpp covers beside us](2-coverage/2027-01-01-audio-cpp-coverage.md).
 
-> **Five popular speech models (owner, 2027-01-01, active: "I want the new models to be added more at this stage. Do that first."):** Chatterbox (the original), Nemotron 3 Diarization, Supertonic 3, Cohere Transcribe 2, ZONOS3 Mini. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
+> **Five popular speech models (owner, 2027-01-01, next after the speed list above; Chatterbox is half done, not committed):** Chatterbox (the original), Nemotron 3 Diarization, Supertonic 3, Cohere Transcribe 2, ZONOS3 Mini. [Plan](2-coverage/2027-01-01-popular-speech-models-plan.md).
 
 ## Focus (2026-12-22)
 

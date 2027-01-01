@@ -20,13 +20,8 @@ public readonly struct MossTtsAudioWaveform(float[] left, float[] right)
 /// left/right-interleaved 48kHz stereo (`Channels=2`, matching the reference's "channel 0 = even
 /// samples, channel 1 = odd samples" de-interleave).
 ///
-/// <para><b>Not yet implemented</b>: the reference's chunked/windowed attention path for
-/// sequences longer than its `kAttentionQueryChunk` (used only when generation runs long enough
-/// that a stage's local step count exceeds that chunk size -- a real, separate optimization for
-/// long-form generation, not needed for short/moderate outputs and precisely flagged here rather
-/// than silently approximated). This port always builds one full `steps x steps` causal mask,
-/// which is mathematically identical to the reference's windowed path for any sequence short
-/// enough to stay under the chunk threshold.</para>
+/// <para>A row sees itself and the <c>Context - 1</c> rows before it, as in the reference's `causal_context_mask`. The attention works through the rows in blocks, so a long
+/// clip needs no full `steps x steps` mask.</para>
 /// </summary>
 public static class MossTtsAudioCodecDecoder
 {
@@ -46,171 +41,61 @@ public static class MossTtsAudioCodecDecoder
         int frames = codesPerQuantizer[0].Length;
         if (frames <= 0) throw new ArgumentException("MOSS codec decoder requires a non-empty code sequence.");
 
-        // Dequantize: [frames][CodeDim].
-        var latent = new float[frames][];
+        const int codeDim = MossTtsAudioCodecQuantizerWeights.CodeDim, channels = MossTtsAudioCodecDecoderWeights.Channels;
+        var latent = new float[frames * codeDim];
         var perFrameCodes = new int[numQuantizers];
         for (int f = 0; f < frames; f++)
         {
             for (int q = 0; q < numQuantizers; q++) perFrameCodes[q] = codesPerQuantizer[q][f];
-            latent[f] = quantizer.DecodeFrame(perFrameCodes);
+            quantizer.DecodeFrame(perFrameCodes).CopyTo(latent, f * codeDim);
         }
 
-        var hidden = PatchUpsample(latent, MossTtsAudioCodecDecoderWeights.DecoderInitialPatch);
+        float[] hidden = PatchUpsample(latent, codeDim, MossTtsAudioCodecDecoderWeights.DecoderInitialPatch);
+        foreach (var stage in decoderWeights.Stages) hidden = PatchUpsample(RunTransformerStage(hidden, stage), stage.OutputDim, stage.Patch);
 
-        foreach (var stage in decoderWeights.Stages)
-        {
-            var afterStage = RunTransformerStage(hidden, stage);
-            hidden = PatchUpsample(afterStage, stage.Patch);
-        }
-
-        // hidden is now [interleavedSamples][1] (packed=1 after the final patch=240 upsample) --
-        // flatten to the interleaved stereo sample stream and de-interleave.
-        int interleaved = hidden.Length;
-        int perChannel = interleaved / MossTtsAudioCodecDecoderWeights.Channels;
-        var left = new float[perChannel];
-        var right = new float[perChannel];
-        for (int i = 0; i < perChannel; i++)
-        {
-            left[i] = hidden[MossTtsAudioCodecDecoderWeights.Channels * i][0];
-            right[i] = hidden[MossTtsAudioCodecDecoderWeights.Channels * i + 1][0];
-        }
+        // hidden is now the samples themselves, left and right in turn.
+        var left = new float[hidden.Length / channels];
+        var right = new float[left.Length];
+        for (int i = 0; i < left.Length; i++) (left[i], right[i]) = (hidden[channels * i], hidden[channels * i + 1]);
         return new MossTtsAudioWaveform(left, right);
     }
 
     /// <summary>
-    /// Real `PatchedPretransform` reshape-upsample: `[frames][packed]` -&gt; `[frames*patch][packed/patch]`,
-    /// where `output[frame*patch + p][c] = input[frame][c*patch + p]` (derived directly from the
+    /// Real `PatchedPretransform` reshape-upsample: `[frames, packed]` -&gt; `[frames*patch, packed/patch]`,
+    /// where `output[frame*patch + p, c] = input[frame, c*patch + p]` (derived directly from the
     /// reference's `reshape(len,channels,patch) -&gt; transpose(2,3) -&gt; reshape(len*patch,channels)`,
     /// not guessed).
     /// </summary>
-    public static float[][] PatchUpsample(float[][] input, int patch)
+    public static float[] PatchUpsample(float[] input, int packed, int patch)
     {
-        int frames = input.Length;
-        int packed = input[0].Length;
-        int channels = packed / patch;
-        var output = new float[frames * patch][];
+        int frames = input.Length / packed, channels = packed / patch, at = 0;
+        var output = new float[input.Length];
         for (int f = 0; f < frames; f++)
-        {
             for (int p = 0; p < patch; p++)
-            {
-                var row = new float[channels];
-                for (int c = 0; c < channels; c++) row[c] = input[f][c * patch + p];
-                output[f * patch + p] = row;
-            }
-        }
+                for (int c = 0; c < channels; c++) output[at++] = input[f * packed + c * patch + p];
         return output;
     }
 
-    /// <summary>Real `PatchedPretransform` reshape-downsample (encoder direction, the exact inverse
-    /// of <see cref="PatchUpsample"/>): `[l][d]` -&gt; `[l/patch][d*patch]`, where
-    /// `output[lt][d_idx*patch+h_idx] = input[lt*patch+h_idx][d_idx]` (derived directly from the
-    /// reference's `patch_downsample`, not guessed).</summary>
-    public static float[][] PatchDownsample(float[][] input, int patch)
+    /// <summary>The exact inverse of <see cref="PatchUpsample"/>, for the encoder: `[l, channels]` -&gt; `[l/patch, channels*patch]`.</summary>
+    public static float[] PatchDownsample(float[] input, int channels, int patch)
     {
-        int totalLength = input.Length;
-        int channels = input[0].Length;
-        int length = totalLength / patch;
-        var output = new float[length][];
-        for (int lt = 0; lt < length; lt++)
-        {
-            var row = new float[channels * patch];
-            for (int h = 0; h < patch; h++)
-            {
-                var src = input[lt * patch + h];
-                for (int d = 0; d < channels; d++) row[d * patch + h] = src[d];
-            }
-            output[lt] = row;
-        }
+        int packed = channels * patch, frames = input.Length / packed, at = 0;
+        var output = new float[frames * packed];
+        for (int f = 0; f < frames; f++)
+            for (int p = 0; p < patch; p++)
+                for (int c = 0; c < channels; c++) output[f * packed + c * patch + p] = input[at++];
         return output;
     }
 
-    internal static float[][] RunTransformerStage(float[][] input, MossTtsAudioCodecTransformerStageWeights stage)
+    /// <summary>One stage over <paramref name="input"/> [n, InputDim], giving [n, OutputDim].</summary>
+    internal static float[] RunTransformerStage(float[] input, MossTtsAudioCodecTransformerStageWeights stage)
     {
-        int n = input.Length;
-        int dModel = stage.DModel;
-        int headDim = dModel / stage.NumHeads;
-        float scale = 1f / MathF.Sqrt(headDim);
-
-        var hidden = MossTtsGlobalTransformer.LinearBatched(input, stage.InputProjWeight, bias: new float[dModel], stage.InputDim, dModel);
-
-        foreach (var layer in stage.Layers)
-        {
-            var normed = new float[n][];
-            for (int i = 0; i < n; i++) normed[i] = MossTtsGlobalTransformer.LayerNorm(hidden[i], layer.Norm1Weight, layer.Norm1Bias);
-            var qkvAll = MossTtsGlobalTransformer.LinearBatched(normed, layer.InProjWeight, bias: new float[dModel * 3], dModel, dModel * 3);
-
-            var q = new float[n][];
-            var k = new float[n][];
-            var v = new float[n][];
-            for (int i = 0; i < n; i++)
-            {
-                q[i] = new float[dModel];
-                k[i] = new float[dModel];
-                v[i] = new float[dModel];
-                Array.Copy(qkvAll[i], 0, q[i], 0, dModel);
-                Array.Copy(qkvAll[i], dModel, k[i], 0, dModel);
-                Array.Copy(qkvAll[i], dModel * 2, v[i], 0, dModel);
-                MossTtsGlobalTransformer.ApplyRopeAdjacentPairs(q[i], stage.NumHeads, headDim, position: i);
-                MossTtsGlobalTransformer.ApplyRopeAdjacentPairs(k[i], stage.NumHeads, headDim, position: i);
-            }
-
-            int context = stage.Context;
-            var contexts = new float[n][];
-            Parallel.For(0, n, i =>
-            {
-                var ctxOut = new float[dModel];
-                // Real causal_context_mask: key valid iff key<=query && query-key<context.
-                int keyStart = Math.Max(0, i - context + 1);
-                int availableKeys = i - keyStart + 1;
-                var scores = new float[availableKeys];
-                unsafe
-                {
-                    fixed (float* qp = q[i])
-                    {
-                        for (int hOffIdx = 0; hOffIdx < stage.NumHeads; hOffIdx++)
-                        {
-                            int hOff = hOffIdx * headDim;
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                fixed (float* kp = k[keyStart + t])
-                                    scores[t] = SimdKernels.DotF32(qp + hOff, kp + hOff, headDim) * scale;
-                            }
-                            MossTtsGlobalTransformer.SoftmaxInPlace(scores);
-                            for (int t = 0; t < availableKeys; t++)
-                            {
-                                var vt = v[keyStart + t];
-                                float p = scores[t];
-                                for (int d = 0; d < headDim; d++) ctxOut[hOff + d] += p * vt[hOff + d];
-                            }
-                        }
-                    }
-                }
-                contexts[i] = ctxOut;
-            });
-
-            var attnOut = MossTtsGlobalTransformer.LinearBatched(contexts, layer.OutProjWeight, bias: new float[dModel], dModel, dModel);
-            for (int i = 0; i < n; i++)
-            {
-                for (int d = 0; d < dModel; d++) attnOut[i][d] *= layer.LayerScale1[d];
-                TensorPrimitives.Add(hidden[i], attnOut[i], hidden[i]);
-            }
-
-            var ffnNormed = new float[n][];
-            for (int i = 0; i < n; i++) ffnNormed[i] = MossTtsGlobalTransformer.LayerNorm(hidden[i], layer.Norm2Weight, layer.Norm2Bias);
-            var fcAll = MossTtsGlobalTransformer.LinearBatched(ffnNormed, layer.Fc1Weight, bias: new float[stage.IntermediateDim], dModel, stage.IntermediateDim);
-            for (int i = 0; i < n; i++) Cpu.ErfGelu.InPlace(fcAll[i]); // not the tanh form of the global and local transformers
-            var projAll = MossTtsGlobalTransformer.LinearBatched(fcAll, layer.Fc2Weight, bias: new float[dModel], stage.IntermediateDim, dModel);
-            for (int i = 0; i < n; i++)
-            {
-                for (int d = 0; d < dModel; d++) projAll[i][d] *= layer.LayerScale2[d];
-                TensorPrimitives.Add(hidden[i], projAll[i], hidden[i]);
-            }
-        }
-
-        if (stage.OutputProjWeight is { } outputProjWeight)
-            hidden = MossTtsGlobalTransformer.LinearBatched(hidden, outputProjWeight, bias: new float[stage.OutputDim], dModel, stage.OutputDim);
-
-        return hidden;
+        int n = input.Length / stage.InputDim, dim = stage.DModel, headDim = dim / stage.NumHeads;
+        float[] x = CodecTransformerKernels.Linear(input, stage.InputProjWeight, n, stage.InputDim, dim);
+        var rope = new CodecTransformerKernels.Rope(n, headDim, MossTtsAudioCodecDecoderWeights.RopeBase, interleaved: true);
+        foreach (var w in stage.Layers)
+            CodecTransformerKernels.GeluLayer(x, n, new(w.Norm1Weight, w.Norm1Bias, w.InProjWeight, w.OutProjWeight, w.LayerScale1, w.Norm2Weight, w.Norm2Bias, w.Fc1Weight, w.Fc2Weight, w.LayerScale2),
+                stage.NumHeads, headDim, stage.Context, MossTtsAudioCodecDecoderWeights.LayerNormEps, rope);
+        return stage.OutputProjWeight is { } proj ? CodecTransformerKernels.Linear(x, proj, n, dim, stage.OutputDim) : x;
     }
-
 }

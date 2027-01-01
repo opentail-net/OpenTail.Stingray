@@ -10,13 +10,10 @@ public sealed class MossTtsAudioCodecDecoderTests
     {
         // input: 2 frames, packed=4 (patch=2 -> channels=2). Values chosen so each element's
         // (frame, packed-index) is recoverable from its value: value = frame*100 + packedIndex.
-        float[][] input =
-        [
-            [0, 1, 2, 3],
-            [100, 101, 102, 103],
-        ];
+        float[] input = [0, 1, 2, 3, 100, 101, 102, 103];
 
-        var output = MossTtsAudioCodecDecoder.PatchUpsample(input, patch: 2);
+        float[] flat = MossTtsAudioCodecDecoder.PatchUpsample(input, packed: 4, patch: 2);
+        float[][] output = [.. flat.Chunk(2)];
 
         // output[frame*patch + p][c] = input[frame][c*patch + p]
         Assert.Equal(4, output.Length); // frames(2) * patch(2)
@@ -35,8 +32,14 @@ public sealed class MossTtsAudioCodecDecoderTests
     [Fact]
     public void PatchUpsample_IdentityPatchOne_LeavesDataUnchanged()
     {
-        float[][] input = [[1, 2, 3], [4, 5, 6]];
-        var output = MossTtsAudioCodecDecoder.PatchUpsample(input, patch: 1);
-        Assert.Equal(input, output);
+        float[] input = [1, 2, 3, 4, 5, 6];
+        Assert.Equal(input, MossTtsAudioCodecDecoder.PatchUpsample(input, packed: 3, patch: 1));
+    }
+
+    [Fact]
+    public void PatchDownsample_UndoesPatchUpsample()
+    {
+        float[] input = [.. Enumerable.Range(0, 5 * 12).Select(i => (float)i)];
+        Assert.Equal(input, MossTtsAudioCodecDecoder.PatchDownsample(MossTtsAudioCodecDecoder.PatchUpsample(input, packed: 12, patch: 4), channels: 3, patch: 4));
     }
 }

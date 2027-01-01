@@ -46,14 +46,10 @@ public sealed class MossTtsReferenceParityRealWeightsTests : HeavyTestBase
         var allHidden = MossTtsGlobalTransformer.ForwardAll(g, prompt);
         var hidden = allHidden[^1];
 
-        int bestText = MossTtsLocalFrameDecoder.PredictTextChoice(g, l, hidden);
-        Assert.Equal(MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId, bestText);
-
         // Text logits parity: assistant logit ~ 14.0, end logit ~ 0.8
-        var hiddenOutText = MossTtsGlobalTransformer.RunTransformerStack([hidden], l.Layers, l.FinalNormWeight, l.FinalNormBias);
-        var textLogits = MossTtsGlobalTransformer.Linear(
-            hiddenOutText[0], g.TextLmHeadWeight, bias: [],
-            MossTtsGlobalTransformerWeights.HiddenDim, MossTtsGlobalTransformerWeights.VocabSize);
+        var localHidden = MossTtsGlobalTransformer.Forward([.. hidden], 1, l.Layers, l.FinalNormWeight, l.FinalNormBias, new MossTtsGlobalKvCache(1, l.Layers.Length));
+        Assert.Equal(MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId, MossTtsLocalFrameDecoder.ChooseText(g, localHidden));
+        var textLogits = g.TextLmHead.Apply(localHidden);
         Assert.InRange(textLogits[MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId], 13.5f, 14.5f);
         Assert.InRange(textLogits[MossTtsGlobalTransformerWeights.AudioEndTokenId], 0.5f, 1.2f);
 

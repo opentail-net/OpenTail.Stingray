@@ -41,14 +41,14 @@ public sealed class MossTtsGlobalTransformerRealWeightsTests : HeavyTestBase
         var promptA = TextOnlyPrompt([imStart, 100, 200, 300]);
         var promptB = TextOnlyPrompt([imStart, 500, 600, 700, 800]);
 
-        var hiddenA = MossTtsGlobalTransformer.ForwardLastHidden(w, promptA);
-        var hiddenB = MossTtsGlobalTransformer.ForwardLastHidden(w, promptB);
+        var hiddenA = MossTtsGlobalTransformer.ForwardAll(w, promptA)[^1];
+        var hiddenB = MossTtsGlobalTransformer.ForwardAll(w, promptB)[^1];
 
         Assert.All(hiddenA, v => Assert.True(float.IsFinite(v)));
         Assert.All(hiddenB, v => Assert.True(float.IsFinite(v)));
 
-        var logitsA = MossTtsGlobalTransformer.TextLogits(w, hiddenA);
-        var logitsB = MossTtsGlobalTransformer.TextLogits(w, hiddenB);
+        var logitsA = w.TextLmHead.Apply(hiddenA);
+        var logitsB = w.TextLmHead.Apply(hiddenB);
         Assert.All(logitsA, v => Assert.True(float.IsFinite(v)));
 
         int ArgMax(float[] x)

@@ -15,10 +15,8 @@ public readonly struct MossTtsAudioCodes(int frames, int codebooks, int[] tokenI
 /// <summary>
 /// Real multi-frame autoregressive generation loop for MOSS-TTS-Nano, ported from
 /// `examples/audio.cpp/src/models/moss/moss_tts_nano/generator.cpp`'s
-/// `MossTTSNanoGenerator::generate` (not guessed). Real per-step algorithm: recompute the global
-/// transformer's last hidden state over the ENTIRE row sequence so far (prompt rows plus every
-/// previously generated frame's row -- no incremental KV-cache reuse in the reference either),
-/// decode one frame via the local frame decoder, and if that frame was non-empty (the text-side
+/// `MossTTSNanoGenerator::generate` (not guessed). Real per-step algorithm: read the new row with the
+/// global transformer, which keeps what it has read in a key/value cache, decode one frame via the local frame decoder, and if that frame was non-empty (the text-side
 /// choice was "continue", not "end") append a new row `[audio_assistant_slot_token_id, frame...]`
 /// to the sequence and repeat; an empty frame (end-of-content) or `maxNewFrames` stops the loop.
 /// </summary>
@@ -43,7 +41,7 @@ public static class MossTtsGenerator
         var generated = new List<int>(maxNewFrames * MossTtsGlobalTransformerWeights.NumCodebooks);
         bool stoppedOnEoc = false;
 
-        float[] hidden = MossTtsGlobalTransformer.ForwardPrefill(g, prompt, cache);
+        float[] hidden = MossTtsGlobalTransformer.Forward(g, prompt, cache);
 
         int[]? prevFrame = null;
         for (int step = 0; step < maxNewFrames; step++)
@@ -51,7 +49,7 @@ public static class MossTtsGenerator
             if (prevFrame is not null)
             {
                 var newRow = new MossTtsGlobalRow(MossTtsGlobalTransformerWeights.AudioAssistantSlotTokenId, prevFrame);
-                hidden = MossTtsGlobalTransformer.ForwardStep(g, newRow, cache);
+                hidden = MossTtsGlobalTransformer.Forward(g, [newRow], cache);
             }
 
             var frame = MossTtsLocalFrameDecoder.GenerateFrame(g, l, hidden, activeCodebooks, options, rng, localCache);

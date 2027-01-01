@@ -34,7 +34,7 @@ public sealed class MossTtsLocalFrameDecoderRealWeightsTests : HeavyTestBase
             new(200, (int[])noAudio.Clone()),
             new(MossTtsGlobalTransformerWeights.AudioStartTokenId, (int[])noAudio.Clone()),
         };
-        var globalHidden = MossTtsGlobalTransformer.ForwardLastHidden(g, rows);
+        var globalHidden = MossTtsGlobalTransformer.ForwardAll(g, rows)[^1];
         Assert.All(globalHidden, v => Assert.True(float.IsFinite(v)));
 
         var frame = MossTtsLocalFrameDecoder.GenerateFrame(g, l, globalHidden, activeCodebooks: MossTtsGlobalTransformerWeights.NumCodebooks);

@@ -22,58 +22,30 @@ public sealed class MossTtsGlobalTransformerTests
         const int dim = MossTtsGlobalTransformerWeights.HiddenDim;
         const int inter = MossTtsGlobalTransformerWeights.IntermediateDim;
 
-        var layers = new MossTtsGlobalTransformerLayerWeights[MossTtsGlobalTransformerWeights.NumLayers];
-        for (int l = 0; l < layers.Length; l++)
+        var tensors = new Dictionary<string, float[]>();
+        tensors["model_weights/transformer.wte.weight"] = Rand(MossTtsGlobalTransformerWeights.VocabSize * dim);
+        for (int q = 0; q < MossTtsGlobalTransformerWeights.NumCodebooks; q++)
+            tensors[$"model_weights/audio_embeddings.{q}.weight"] = Rand(MossTtsGlobalTransformerWeights.AudioCodebookSize * dim);
+        for (int l = 0; l < MossTtsGlobalTransformerWeights.NumLayers; l++)
         {
-            layers[l] = new MossTtsGlobalTransformerLayerWeights
-            {
-                Ln1Weight = Enumerable.Repeat(1f, dim).ToArray(),
-                Ln1Bias = new float[dim],
-                CAttnWeight = Rand(dim * 3 * dim),
-                CAttnBias = Rand(dim * 3),
-                CProjWeight = Rand(dim * dim),
-                CProjBias = Rand(dim),
-                Ln2Weight = Enumerable.Repeat(1f, dim).ToArray(),
-                Ln2Bias = new float[dim],
-                FcInWeight = Rand(inter * dim),
-                FcInBias = Rand(inter),
-                FcOutWeight = Rand(dim * inter),
-                FcOutBias = Rand(dim),
-            };
+            string p = $"model_weights/transformer.h.{l}";
+            tensors[$"{p}.ln_1.weight"] = Enumerable.Repeat(1f, dim).ToArray();
+            tensors[$"{p}.ln_1.bias"] = new float[dim];
+            tensors[$"{p}.attn.c_attn.weight"] = Rand(dim * 3 * dim);
+            tensors[$"{p}.attn.c_attn.bias"] = Rand(dim * 3);
+            tensors[$"{p}.attn.c_proj.weight"] = Rand(dim * dim);
+            tensors[$"{p}.attn.c_proj.bias"] = Rand(dim);
+            tensors[$"{p}.ln_2.weight"] = Enumerable.Repeat(1f, dim).ToArray();
+            tensors[$"{p}.ln_2.bias"] = new float[dim];
+            tensors[$"{p}.mlp.fc_in.weight"] = Rand(inter * dim);
+            tensors[$"{p}.mlp.fc_in.bias"] = Rand(inter);
+            tensors[$"{p}.mlp.fc_out.weight"] = Rand(dim * inter);
+            tensors[$"{p}.mlp.fc_out.bias"] = Rand(dim);
         }
-
-        // Use reflection-free manual construction via a small helper record path: since
-        // MossTtsGlobalTransformerWeights only has the RvcPackedTensorSource constructor, build one
-        // via a fake in-memory tensor source instead of duplicating a second constructor.
-        return BuildViaFakeSource(rng);
-
-        MossTtsGlobalTransformerWeights BuildViaFakeSource(Random r)
-        {
-            var tensors = new Dictionary<string, float[]>();
-            tensors["model_weights/transformer.wte.weight"] = Rand(MossTtsGlobalTransformerWeights.VocabSize * dim);
-            for (int q = 0; q < MossTtsGlobalTransformerWeights.NumCodebooks; q++)
-                tensors[$"model_weights/audio_embeddings.{q}.weight"] = Rand(MossTtsGlobalTransformerWeights.AudioCodebookSize * dim);
-            for (int l = 0; l < MossTtsGlobalTransformerWeights.NumLayers; l++)
-            {
-                string p = $"model_weights/transformer.h.{l}";
-                tensors[$"{p}.ln_1.weight"] = layers[l].Ln1Weight;
-                tensors[$"{p}.ln_1.bias"] = layers[l].Ln1Bias;
-                tensors[$"{p}.attn.c_attn.weight"] = layers[l].CAttnWeight;
-                tensors[$"{p}.attn.c_attn.bias"] = layers[l].CAttnBias;
-                tensors[$"{p}.attn.c_proj.weight"] = layers[l].CProjWeight;
-                tensors[$"{p}.attn.c_proj.bias"] = layers[l].CProjBias;
-                tensors[$"{p}.ln_2.weight"] = layers[l].Ln2Weight;
-                tensors[$"{p}.ln_2.bias"] = layers[l].Ln2Bias;
-                tensors[$"{p}.mlp.fc_in.weight"] = layers[l].FcInWeight;
-                tensors[$"{p}.mlp.fc_in.bias"] = layers[l].FcInBias;
-                tensors[$"{p}.mlp.fc_out.weight"] = layers[l].FcOutWeight;
-                tensors[$"{p}.mlp.fc_out.bias"] = layers[l].FcOutBias;
-            }
-            tensors["model_weights/transformer.ln_f.weight"] = Enumerable.Repeat(1f, dim).ToArray();
-            tensors["model_weights/transformer.ln_f.bias"] = new float[dim];
-            tensors["model_weights/text_lm_head.weight"] = Rand(MossTtsGlobalTransformerWeights.VocabSize * dim);
-            return new MossTtsGlobalTransformerWeights(name => tensors[name]);
-        }
+        tensors["model_weights/transformer.ln_f.weight"] = Enumerable.Repeat(1f, dim).ToArray();
+        tensors["model_weights/transformer.ln_f.bias"] = new float[dim];
+        tensors["model_weights/text_lm_head.weight"] = Rand(MossTtsGlobalTransformerWeights.VocabSize * dim);
+        return new MossTtsGlobalTransformerWeights(name => tensors[name]);
     }
 
     [Fact]
@@ -101,10 +73,16 @@ public sealed class MossTtsGlobalTransformerTests
             Assert.All(h, v => Assert.True(float.IsFinite(v)));
         }
 
-        var last = MossTtsGlobalTransformer.ForwardLastHidden(w, rows);
-        Assert.Equal(all[^1], last);
+        // Row by row through the cache it is the same as all at once.
+        var cache = new MossTtsGlobalKvCache(rows.Count);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var hidden = MossTtsGlobalTransformer.Forward(w, [rows[i]], cache);
+            for (int d = 0; d < hidden.Length; d++) Assert.Equal(all[i][d], hidden[d], tolerance: 2e-4f);
+        }
+        Assert.Throws<InvalidOperationException>(() => MossTtsGlobalTransformer.Forward(w, [rows[0]], cache)); // full
 
-        var logits = MossTtsGlobalTransformer.TextLogits(w, last);
+        var logits = w.TextLmHead.Apply(all[^1]);
         Assert.Equal(MossTtsGlobalTransformerWeights.VocabSize, logits.Length);
         Assert.All(logits, v => Assert.True(float.IsFinite(v)));
     }

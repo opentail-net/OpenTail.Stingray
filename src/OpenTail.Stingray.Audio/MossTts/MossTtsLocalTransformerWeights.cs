@@ -19,40 +19,26 @@ public sealed class MossTtsLocalTransformerWeights
     public MossTtsGlobalTransformerLayerWeights[] Layers { get; } = new MossTtsGlobalTransformerLayerWeights[NumLayers];
     public float[] FinalNormWeight { get; }
     public float[] FinalNormBias { get; }
-    public float[][] AudioLmHeads { get; } // [NumCodebooks][AudioCodebookSize, HiddenDim]
+    public DenseMatrix[] AudioLmHeads { get; } // [NumCodebooks][AudioCodebookSize, HiddenDim]
 
-    public MossTtsLocalTransformerWeights(AudioCppPackedTensorSource source) : this(source.GetTensor)
+    /// <summary>The matrices stay in the 8 bits that the file has them in.</summary>
+    public MossTtsLocalTransformerWeights(AudioCppPackedTensorSource source) : this(source.GetTensor, source.GetStepMatrix)
     {
     }
 
     /// <summary>Test-friendly overload taking a raw name-&gt;tensor getter.</summary>
-    public MossTtsLocalTransformerWeights(Func<string, float[]> get)
+    public MossTtsLocalTransformerWeights(Func<string, float[]> get) : this(get, MossTtsGlobalTransformerLayerWeights.Floats(get))
     {
-        for (int l = 0; l < NumLayers; l++)
-        {
-            string p = $"model_weights/local_transformer.h.{l}";
-            Layers[l] = new MossTtsGlobalTransformerLayerWeights
-            {
-                Ln1Weight = get($"{p}.ln_1.weight"),
-                Ln1Bias = get($"{p}.ln_1.bias"),
-                CAttnWeight = get($"{p}.attn.c_attn.weight"),
-                CAttnBias = get($"{p}.attn.c_attn.bias"),
-                CProjWeight = get($"{p}.attn.c_proj.weight"),
-                CProjBias = get($"{p}.attn.c_proj.bias"),
-                Ln2Weight = get($"{p}.ln_2.weight"),
-                Ln2Bias = get($"{p}.ln_2.bias"),
-                FcInWeight = get($"{p}.mlp.fc_in.weight"),
-                FcInBias = get($"{p}.mlp.fc_in.bias"),
-                FcOutWeight = get($"{p}.mlp.fc_out.weight"),
-                FcOutBias = get($"{p}.mlp.fc_out.bias"),
-            };
-        }
+    }
+
+    private MossTtsLocalTransformerWeights(Func<string, float[]> get, Func<string, int, int, DenseMatrix> matrix)
+    {
+        for (int l = 0; l < NumLayers; l++) Layers[l] = MossTtsGlobalTransformerLayerWeights.Load($"model_weights/local_transformer.h.{l}", get, matrix);
 
         FinalNormWeight = get("model_weights/local_transformer.ln_f.weight");
         FinalNormBias = get("model_weights/local_transformer.ln_f.bias");
 
-        AudioLmHeads = new float[MossTtsGlobalTransformerWeights.NumCodebooks][];
-        for (int q = 0; q < MossTtsGlobalTransformerWeights.NumCodebooks; q++)
-            AudioLmHeads[q] = get($"model_weights/audio_lm_heads.{q}.weight");
+        AudioLmHeads = [.. Enumerable.Range(0, MossTtsGlobalTransformerWeights.NumCodebooks).Select(q =>
+            matrix($"model_weights/audio_lm_heads.{q}.weight", MossTtsGlobalTransformerWeights.AudioCodebookSize, MossTtsGlobalTransformerWeights.HiddenDim))];
     }
 }

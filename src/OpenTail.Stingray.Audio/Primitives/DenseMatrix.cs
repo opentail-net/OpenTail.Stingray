@@ -52,6 +52,29 @@ public sealed class DenseMatrix
         return new DenseMatrix(outDim, inDim, data, null, null);
     }
 
+    /// <summary>A matrix that is Q8_0 in its file already, used as it is: nothing is rounded again.</summary>
+    /// <param name="blocks">The rows one after the other, 34 bytes for every 32 values.</param>
+    public static DenseMatrix FromQ8(byte[] blocks, int outDim, int inDim)
+    {
+        ArgumentNullException.ThrowIfNull(blocks);
+        if (inDim % 32 != 0 || blocks.Length != Q8_0WeightQuantizer.ByteSize(outDim, inDim)) throw new ArgumentException($"{blocks.Length} bytes are not {outDim} x {inDim} values in Q8_0.", nameof(blocks));
+        return new DenseMatrix(outDim, inDim, null, null, blocks);
+    }
+
+    /// <summary>One row as floats, such as the embedding of one token.</summary>
+    public float[] Row(int row)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(row);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, OutDim);
+        if (_f32 is not null) return _f32.AsSpan(row * InDim, InDim).ToArray();
+        var type = _q8 is not null ? DType.Q8_0 : DType.BFloat16;
+        ReadOnlySpan<byte> bytes = _q8 is not null ? _q8 : System.Runtime.InteropServices.MemoryMarshal.AsBytes(_bf16.AsSpan());
+        int size = (int)DTypeInfo.ByteSize(InDim, type);
+        var values = new float[InDim];
+        Dequantize.ToFloat32(bytes.Slice(row * size, size), values, type, InDim);
+        return values;
+    }
+
     /// <summary>The upper half of every value, or null when any lower half is not zero.</summary>
     private static ushort[]? TryToBf16(float[] data)
     {
