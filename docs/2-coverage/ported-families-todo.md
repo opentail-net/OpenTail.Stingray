@@ -183,13 +183,10 @@ Gaps found against these rules (re-checked 2026-11-24). These are work, so they 
 - Missing for admission: the owner's near-tie decision (the long F16 tie blocks an Exact-only standard).
 - Plan: wave plan item 5.
 
-### 9. bailingmoe2 (`bailingmoe2`, Ling/Ring 2.0 mini)
+### 9. Ring 2.0 (`bailingmoe2`)
 
-- Status: NotAdmitted (rule 14). Ported from `bailingmoe2.cpp` (36d818e16): Qwen3-style block, grouped sigmoid MoE (8 groups, 4 kept, `GroupLimitedMoeRouting`), shared expert, a leading dense block, the BAILINGMOE pre-tokenizer.
-- Checkpoint: `inclusionAI/Ring-mini-2.0-GGUF` @ `e058bacd93ac` (MIT), Q8_0 (local at `E:\_models\ring-mini-2-q8`, SHA-256 verified).
-- Evidence (2026-11-28): prompt tokens equal llama-tokenize on a digit, contraction and punctuation probe. Short golden 15 of 16 NearTie; routing matches llama.cpp exactly at layers 1 and 2, and a 4e-4 expert boundary flips at layer 3 after about 1% hidden drift.
-- Missing for admission: the owner's near-tie decision; a long case is not yet run.
-- Plan: wave plan item 7.
+- Done: admitted 2027-01-01 for text on the processor (Ring-mini 2.0, Q8_0). Evidence in [STATUS](../STATUS.md).
+- Open, not needed for admission: the graphics paths do not choose experts in groups; the reasoning is not told apart from the answer, because `<think>` is not one token in its vocabulary.
 
 ### 10. Ling 3.0 (`bailingmoe3`)
 

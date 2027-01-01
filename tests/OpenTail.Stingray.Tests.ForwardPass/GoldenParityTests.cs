@@ -183,6 +183,20 @@ public sealed class GoldenParityTests : HeavyTestBase
     public void SparkX_Q4KM_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("spark2_5.golden.json");
 
     /// <summary>
+    /// Named entry for Refact 1.6B (refact, Q8_0, 1.7 GB) against llama-server at 3a4d304: positions as a bias on the scores, one key and value
+    /// head. Teacher-forced, 79 of 80 tokens, the miss a near tie of 0.002.
+    /// </summary>
+    [Fact]
+    public void Refact_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("refact.golden.json");
+
+    /// <summary>
+    /// Named entry for Ring-mini 2.0 (bailingmoe2, Q8_0, 17.3 GB) against llama-server at 3a4d304: experts chosen in groups, a shared expert.
+    /// Teacher-forced, 78 of 80 tokens, the two misses near ties of 0.017 and 0.027.
+    /// </summary>
+    [Fact]
+    public void RingMini2_Q8_GoldenMatchesTheRecordedReference() => Golden_MatchesTheRecordedReference("bailingmoe2.golden.json");
+
+    /// <summary>
     /// Named entry for the GLM-4.5-Air receipt (glm4moe, Q2_K, 45.3 GB, llama-server 10306 (6b5c2efb4)): the recorded golden has
     /// 54 teacher-forced positions, all matching llama-server. The checkpoint does not fit in RAM, so it is mapped and paged;
     /// run this one method alone with <c>-method</c> and <c>STINGRAY_RUN_HEAVY_TESTS=1</c>, with free RAM checked first.

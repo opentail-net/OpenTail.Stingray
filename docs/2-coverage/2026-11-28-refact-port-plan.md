@@ -2,13 +2,13 @@
 
 > Finished items moved to [../done/2026-11-28-refact-port-plan-completed-items-2026-12.md](../done/2026-11-28-refact-port-plan-completed-items-2026-12.md) on 2026-12-22. This file keeps the open work.
 
-Status: **NotAdmitted** (CLAUDE.md rule 14). The golden exists (2026-11-28: Harwick 32 of 32 Exact; "The capital of France is" 15 of 16 NearTie) and the tokenizer check passes (2026-11-29, step 7). The only open step is 8, the owner's near-tie decision: admission needs both cases Exact, or that decision.
+Status: **admitted 2027-01-01** for text on the processor; evidence in [STATUS](../STATUS.md).
 Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/refact.cpp` (158 lines).
 
 ## Checkpoint
 
 - `maddes8cht/smallcloudai-Refact-1_6B-fim-gguf` at revision `ee4491d51f380d7b38021764022dc2418391287a`, file `smallcloudai-Refact-1_6B-fim-Q8_0.gguf` (1.69 GB).
-- Local copy: `E:\_models\refact-1.6b-q8` (pull in progress 2026-11-28).
+- Local copy: `H:\_models\llm\refact-1.6b`.
 - Scout (remote, no download): architecture `refact`, no admission status.
 - Not the teleprint-me repo: it lists only a BF16 file (3.17 GB).
 
@@ -31,7 +31,7 @@ Reference: llama.cpp `36d818e16`, `examples/llama.cpp/llama.cpp/src/models/refac
 
 ## Steps
 
-- [ ] 8. BLOCKED 2026-11-28 by the owner's near-tie decision: the France case is NearTie, so the descriptor stays NotAdmitted. Admission only if both cases are Exact: descriptor Admitted, STATUS row, timed CLI runs (raw prompts, median of three).
+- [x] 8. Admitted 2027-01-01: near ties count as a match (owner), perplexity level with llama.cpp, timed runs, STATUS row.
 
 ## Open questions
 
