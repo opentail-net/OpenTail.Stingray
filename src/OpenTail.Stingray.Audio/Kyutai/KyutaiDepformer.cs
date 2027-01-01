@@ -72,10 +72,14 @@ public sealed class KyutaiDepformer
         _layers = layers;
     }
 
+    // 8 bits change choices that are no near ties here, so only on request (KyutaiPrecisionTests).
+    private static DensePrecision DefaultPrecision =>
+        Environment.GetEnvironmentVariable(KyutaiLm.Q8EnvironmentVariable) == "1" ? DensePrecision.Q8 : DensePrecision.NativeBf16;
+
     /// <summary>Loads every depformer tensor by checkpoint name, checking lengths. Precision as in <see cref="KyutaiLm.Load"/>.</summary>
     public static KyutaiDepformer Load(Func<string, float[]> read, Func<string, bool> contains, DensePrecision? precision = null)
     {
-        DensePrecision stored = precision ?? KyutaiLm.DefaultPrecision;
+        DensePrecision stored = precision ?? DefaultPrecision;
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int Dm = KyutaiDepformerArchitecture.Dim;

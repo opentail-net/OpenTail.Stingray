@@ -1,26 +1,23 @@
-using System.Numerics.Tensors;
-using OpenTail.Stingray.Cpu;
-
 namespace OpenTail.Stingray.Audio.Primitives;
 
 /// <summary>Weights of one audiocraft LM decoder layer (MusicGen, AudioGen): pre-norm self-attention, cross-attention
 /// over the text encoder, and a bias-free GELU FFN.</summary>
 internal sealed class AudiocraftLmLayer
 {
-    public required CfmLinearWeight SelfQ { get; init; }
-    public required CfmLinearWeight SelfK { get; init; }
-    public required CfmLinearWeight SelfV { get; init; }
-    public required CfmLinearWeight SelfO { get; init; }
+    public required DenseMatrix SelfQ { get; init; }
+    public required DenseMatrix SelfK { get; init; }
+    public required DenseMatrix SelfV { get; init; }
+    public required DenseMatrix SelfO { get; init; }
     public required float[] SelfNormWeight { get; init; }
     public required float[] SelfNormBias { get; init; }
-    public required CfmLinearWeight CrossQ { get; init; }
-    public required CfmLinearWeight CrossK { get; init; }
-    public required CfmLinearWeight CrossV { get; init; }
-    public required CfmLinearWeight CrossO { get; init; }
+    public required DenseMatrix CrossQ { get; init; }
+    public required DenseMatrix CrossK { get; init; }
+    public required DenseMatrix CrossV { get; init; }
+    public required DenseMatrix CrossO { get; init; }
     public required float[] CrossNormWeight { get; init; }
     public required float[] CrossNormBias { get; init; }
-    public required CfmLinearWeight Fc1 { get; init; }
-    public required CfmLinearWeight Fc2 { get; init; }
+    public required DenseMatrix Fc1 { get; init; }
+    public required DenseMatrix Fc2 { get; init; }
     public required float[] FfnNormWeight { get; init; }
     public required float[] FfnNormBias { get; init; }
 }
@@ -29,6 +26,11 @@ internal sealed class AudiocraftLmLayer
 /// projection, and how the model adds its position term (MusicGen: a learned table; AudioGen: cos/sin).</summary>
 internal sealed class AudiocraftLmModel
 {
+    /// <summary>Environment switch for the precision of the matrices: <c>1</c> means Q8_0, <c>16</c> 16-bit floats and <c>0</c> float32; unset or any other value means the default of <see cref="Precision"/>.</summary>
+    public const string PrecisionEnvironmentVariable = "STINGRAY_AUDIOCRAFT_Q8";
+
+    public static DensePrecision Precision => DenseMatrix.PrecisionFrom(PrecisionEnvironmentVariable, DensePrecision.Q8);
+
     public required int Hidden { get; init; }
     public required int NumHeads { get; init; }
     public required int HeadDim { get; init; }
@@ -39,9 +41,10 @@ internal sealed class AudiocraftLmModel
     public required float[][] EmbedTokens { get; init; }
     public required float[] OutNormWeight { get; init; }
     public required float[] OutNormBias { get; init; }
-    public required CfmLinearWeight[] LmHeads { get; init; }
-    public required CfmLinearWeight TextProj { get; init; }
+    public required DenseMatrix[] LmHeads { get; init; }
+    public required DenseMatrix TextProj { get; init; }
     public required float[] TextProjBias { get; init; }
+    public int Codebooks => EmbedTokens.Length;
     /// <summary>Adds the position term for <c>position</c> to a summed token embedding in place.</summary>
     public required Action<float[], int> AddPosition { get; init; }
 }
@@ -72,160 +75,88 @@ internal static class AudiocraftLmKernels
 {
     /// <summary>Projects the text encoder output to the decoder width, then through each layer's cross K/V -- once per
     /// generation, reused every step.</summary>
-    public static unsafe void PrepareCrossAttention(AudiocraftLmModel m, float[][] encoderHiddenStates, AudiocraftLmKvCache cache)
+    public static void PrepareCrossAttention(AudiocraftLmModel m, float[][] encoderHiddenStates, AudiocraftLmKvCache cache)
     {
-        int crossLen = encoderHiddenStates.Length;
-        int hidden = m.Hidden;
-        var rawFlat = new float[crossLen * m.TextDim];
-        for (int i = 0; i < crossLen; i++) Array.Copy(encoderHiddenStates[i], 0, rawFlat, i * m.TextDim, m.TextDim);
-
-        var flat = new float[crossLen * hidden];
-        fixed (float* rp = rawFlat, fp = flat, bp = m.TextProjBias)
-            m.TextProj.MatMul(rp, crossLen, fp, bp);
+        int rows = encoderHiddenStates.Length, hidden = m.Hidden;
+        float[] text = [.. encoderHiddenStates.SelectMany(row => row)];
+        float[] states = new float[rows * hidden], k = new float[states.Length], v = new float[states.Length];
+        m.TextProj.ApplyRows(text, states, rows);
+        for (int i = 0; i < rows; i++)
+        {
+            var row = states.AsSpan(i * hidden, hidden);
+            TensorPrimitives.Add(row, m.TextProjBias, row);
+        }
 
         cache.Cross = new HeadKvCache[m.Layers.Length];
-        cache.CrossLen = crossLen;
-        fixed (float* fp = flat)
+        cache.CrossLen = rows;
+        for (int l = 0; l < m.Layers.Length; l++)
         {
-            for (int l = 0; l < m.Layers.Length; l++)
-            {
-                var k = new float[crossLen * hidden];
-                var v = new float[crossLen * hidden];
-                fixed (float* kp = k, vp = v)
-                {
-                    m.Layers[l].CrossK.MatMul(fp, crossLen, kp);
-                    m.Layers[l].CrossV.MatMul(fp, crossLen, vp);
-                }
-                var cross = cache.Cross[l] = new HeadKvCache(m.NumHeads, m.HeadDim, crossLen);
-                for (int i = 0; i < crossLen; i++) cross.Append(k.AsSpan(i * hidden, hidden), v.AsSpan(i * hidden, hidden));
-            }
+            m.Layers[l].CrossK.ApplyRows(states, k, rows);
+            m.Layers[l].CrossV.ApplyRows(states, v, rows);
+            var cross = cache.Cross[l] = new HeadKvCache(m.NumHeads, m.HeadDim, rows);
+            for (int i = 0; i < rows; i++) cross.Append(k.AsSpan(i * hidden, hidden), v.AsSpan(i * hidden, hidden));
         }
     }
 
     /// <summary>One decode step for <paramref name="caches"/>.Length sequences sharing <paramref name="tokenColumn"/> and
     /// position. Returns <c>[sequence][codebook][CodebookSize]</c>.</summary>
-    public static unsafe float[][][] StepBatch(AudiocraftLmModel m, int[] tokenColumn, AudiocraftLmKvCache[] caches)
+    public static float[][][] StepBatch(AudiocraftLmModel m, int[] tokenColumn, AudiocraftLmKvCache[] caches)
     {
-        int hidden = m.Hidden;
-        int b = caches.Length;
-        int codebooks = m.EmbedTokens.Length;
-        var x0 = new float[hidden];
-        for (int q = 0; q < codebooks; q++)
-        {
-            int tok = tokenColumn[q];
-            var table = m.EmbedTokens[q];
-            for (int d = 0; d < hidden; d++) x0[d] += table[tok * hidden + d];
-        }
-        m.AddPosition(x0, caches[0].Position);
-        var x = new float[b * hidden];
-        for (int i = 0; i < b; i++) Array.Copy(x0, 0, x, i * hidden, hidden);
+        using var writing = SimdKernels.ForWriting(); // the threads stay awake between the steps
+        int hidden = m.Hidden, b = caches.Length, size = b * hidden;
+        var x = new float[size];
+        var first = x.AsSpan(0, hidden);
+        for (int q = 0; q < m.Codebooks; q++) TensorPrimitives.Add(first, m.EmbedTokens[q].AsSpan(tokenColumn[q] * hidden, hidden), first);
+        m.AddPosition(x, caches[0].Position);
+        for (int i = 1; i < b; i++) first.CopyTo(x.AsSpan(i * hidden));
 
-        for (int li = 0; li < m.Layers.Length; li++)
-            x = DecoderLayer(m, x, b, m.Layers[li], li, caches);
-
-        var normed = LayerNormRows(x, b, hidden, m.OutNormWeight, m.OutNormBias);
-        var logits = new float[b][][];
-        for (int i = 0; i < b; i++) logits[i] = new float[codebooks][];
-        var l = new float[b * m.CodebookSize];
-        fixed (float* np = normed, lp = l)
+        float[] normed = new float[size], query = new float[size], key = new float[size], value = new float[size], context = new float[size], change = new float[size];
+        var inner = new float[b * m.FfnDim];
+        for (int l = 0; l < m.Layers.Length; l++)
         {
-            for (int q = 0; q < codebooks; q++)
+            AudiocraftLmLayer layer = m.Layers[l];
+            LayerNormRows(x, normed, layer.SelfNormWeight, layer.SelfNormBias);
+            layer.SelfQ.ApplyRows(normed, query, b);
+            layer.SelfK.ApplyRows(normed, key, b);
+            layer.SelfV.ApplyRows(normed, value, b);
+            for (int i = 0; i < b; i++)
             {
-                m.LmHeads[q].MatMul(np, b, lp);
-                for (int i = 0; i < b; i++)
-                    logits[i][q] = l.AsSpan(i * m.CodebookSize, m.CodebookSize).ToArray();
+                var self = caches[i].Self[l] ??= new HeadKvCache(m.NumHeads, m.HeadDim);
+                self.Append(key.AsSpan(i * hidden, hidden), value.AsSpan(i * hidden, hidden));
+                self.Attend(query, context, i * hidden);
             }
+            layer.SelfO.ApplyRows(context, change, b);
+            TensorPrimitives.Add(x, change, x);
+
+            LayerNormRows(x, normed, layer.CrossNormWeight, layer.CrossNormBias);
+            layer.CrossQ.ApplyRows(normed, query, b);
+            for (int i = 0; i < b; i++) caches[i].Cross![l].Attend(query, context, i * hidden);
+            layer.CrossO.ApplyRows(context, change, b);
+            TensorPrimitives.Add(x, change, x);
+
+            LayerNormRows(x, normed, layer.FfnNormWeight, layer.FfnNormBias);
+            layer.Fc1.ApplyRows(normed, inner, b);
+            ErfGelu.InPlace(inner); // exact erf GELU, both models' `activation: gelu`
+            layer.Fc2.ApplyRows(inner, change, b);
+            TensorPrimitives.Add(x, change, x);
         }
 
-        foreach (var c in caches) c.Position++;
+        LayerNormRows(x, normed, m.OutNormWeight, m.OutNormBias);
+        float[][][] logits = [.. caches.Select(_ => new float[m.Codebooks][])];
+        var scores = new float[b * m.CodebookSize];
+        for (int q = 0; q < m.Codebooks; q++)
+        {
+            m.LmHeads[q].ApplyRows(normed, scores, b);
+            for (int i = 0; i < b; i++) logits[i][q] = scores.AsSpan(i * m.CodebookSize, m.CodebookSize).ToArray();
+        }
+
+        foreach (var cache in caches) cache.Position++;
         return logits;
     }
 
-    private static float[] LayerNormRows(float[] x, int b, int hidden, float[] weight, float[] bias)
+    private static unsafe void LayerNormRows(float[] x, float[] y, float[] weight, float[] bias)
     {
-        var output = new float[b * hidden];
-        for (int i = 0; i < b; i++)
-            LayerNorm(x.AsSpan(i * hidden, hidden), weight, bias, output.AsSpan(i * hidden, hidden));
-        return output;
-    }
-
-    private static float[] DecoderLayer(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw, int layerIndex, AudiocraftLmKvCache[] caches)
-    {
-        var selfOut = SelfAttention(m, LayerNormRows(x, b, m.Hidden, lw.SelfNormWeight, lw.SelfNormBias), b, lw, layerIndex, caches);
-        var afterSelf = new float[x.Length];
-        TensorPrimitives.Add(x, selfOut, afterSelf);
-
-        var crossOut = CrossAttention(m, LayerNormRows(afterSelf, b, m.Hidden, lw.CrossNormWeight, lw.CrossNormBias), b, lw, layerIndex, caches);
-        var afterCross = new float[x.Length];
-        TensorPrimitives.Add(afterSelf, crossOut, afterCross);
-
-        var ffnOut = Ffn(m, LayerNormRows(afterCross, b, m.Hidden, lw.FfnNormWeight, lw.FfnNormBias), b, lw);
-        var output = new float[x.Length];
-        TensorPrimitives.Add(afterCross, ffnOut, output);
-        return output;
-    }
-
-    private static unsafe float[] SelfAttention(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw, int layerIndex, AudiocraftLmKvCache[] caches)
-    {
-        int hidden = m.Hidden;
-
-        var q = new float[b * hidden];
-        var k = new float[b * hidden];
-        var v = new float[b * hidden];
-        fixed (float* xp = x, qp = q, kp = k, vp = v)
-        {
-            lw.SelfQ.MatMul(xp, b, qp);
-            lw.SelfK.MatMul(xp, b, kp);
-            lw.SelfV.MatMul(xp, b, vp);
-        }
-        var context = new float[b * hidden];
-        for (int i = 0; i < b; i++)
-        {
-            var self = caches[i].Self[layerIndex] ??= new HeadKvCache(m.NumHeads, m.HeadDim);
-            self.Append(k.AsSpan(i * hidden, hidden), v.AsSpan(i * hidden, hidden));
-            self.Attend(q, context, i * hidden);
-        }
-
-        var output = new float[b * hidden];
-        fixed (float* cp = context, op = output)
-            lw.SelfO.MatMul(cp, b, op);
-        return output;
-    }
-
-    private static unsafe float[] CrossAttention(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw, int layerIndex, AudiocraftLmKvCache[] caches)
-    {
-        int hidden = m.Hidden;
-
-        var q = new float[b * hidden];
-        fixed (float* xp = x, qp = q)
-            lw.CrossQ.MatMul(xp, b, qp);
-
-        var context = new float[b * hidden];
-        for (int i = 0; i < b; i++) caches[i].Cross![layerIndex].Attend(q, context, i * hidden);
-
-        var output = new float[b * hidden];
-        fixed (float* cp = context, op = output)
-            lw.CrossO.MatMul(cp, b, op);
-        return output;
-    }
-
-    /// <summary>`fc1 -> GELU -> fc2`, no biases, exact erf GELU (both models' `activation: gelu`).</summary>
-    private static unsafe float[] Ffn(AudiocraftLmModel m, float[] x, int b, AudiocraftLmLayer lw)
-    {
-        var mid = new float[b * m.FfnDim];
-        fixed (float* xp = x, mp = mid)
-            lw.Fc1.MatMul(xp, b, mp);
-        Cpu.ErfGelu.InPlace(mid);
-
-        var output = new float[b * m.Hidden];
-        fixed (float* mp = mid, op = output)
-            lw.Fc2.MatMul(mp, b, op);
-        return output;
-    }
-
-    private static unsafe void LayerNorm(ReadOnlySpan<float> x, float[] weight, float[] bias, Span<float> output, float eps = 1e-5f)
-    {
-        fixed (float* op = output, xp = x, wp = weight, bp = bias)
-            SimdKernels.LayerNorm(op, xp, wp, bp, x.Length, eps);
+        fixed (float* from = x, to = y, w = weight, b = bias)
+            for (int at = 0; at < x.Length; at += weight.Length) SimdKernels.LayerNorm(to + at, from + at, w, b, weight.Length, 1e-5f);
     }
 }

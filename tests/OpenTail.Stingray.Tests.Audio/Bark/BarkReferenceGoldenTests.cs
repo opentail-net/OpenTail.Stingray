@@ -84,7 +84,7 @@ public sealed class BarkReferenceGoldenTests
     /// <summary>
     /// The opt-in Q8_0 path on the same teacher-forced check. Bounds (orchestrator rule, as in the Dia Q8 pass): no argmax
     /// mismatch where the reference's top-1 margin over its second is at least 0.05 logits, and a relative RMS logit error under
-    /// 0.05. Near-tie flips are printed, not asserted.
+    /// 1% (0.54% measured on 2027-01-01). Near-tie flips are printed, not asserted.
     /// </summary>
     [Fact]
     public void SemanticStage_TeacherForced_Q8_StaysWithinQ8Bounds()
@@ -94,23 +94,23 @@ public sealed class BarkReferenceGoldenTests
         Console.WriteLine($"BARK_Q8 semantic golden: {s.Rows} steps, max abs logit diff {s.MaxAbs:E4}, relative RMS {s.RelativeRms:E3}, " +
             $"argmax mismatches {s.ArgmaxMismatches} (at a reference margin of at least {NearTieMargin}: {s.ClearMismatches})");
         Assert.Equal(0, s.ClearMismatches);
-        Assert.True(s.RelativeRms < 0.05, $"semantic relative RMS logit error {s.RelativeRms:E3}");
+        Assert.True(s.RelativeRms < 0.01, $"semantic relative RMS logit error {s.RelativeRms:E3}");
     }
 
-    /// <summary>Opt-in bfloat16: no argmax mismatch where the reference's margin is at least 0.05 logits, and a relative RMS logit error under 0.3%.</summary>
+    /// <summary>16-bit floats, the default: no argmax mismatch where the reference's margin is at least 0.05 logits, and a relative RMS logit error under 0.05%.</summary>
     [Fact]
-    public void SemanticAndCoarseStages_TeacherForced_Bf16_ChooseAsTheReference()
+    public void SemanticAndCoarseStages_TeacherForced_F16_ChooseAsTheReference()
     {
-        var results = new List<(string Stage, LogitStats Stats)> { ("semantic", RunSemantic(DensePrecision.Bf16)) };
-        foreach (var (w, _, s) in RunCoarse(DensePrecision.Bf16)) results.Add(($"coarse window {w}", s));
+        var results = new List<(string Stage, LogitStats Stats)> { ("semantic", RunSemantic(DensePrecision.F16)) };
+        foreach (var (w, _, s) in RunCoarse(DensePrecision.F16)) results.Add(($"coarse window {w}", s));
         foreach (var (stage, s) in results)
-            Console.WriteLine($"BARK_BF16 {stage} golden: {s.Rows} steps, max abs logit diff {s.MaxAbs:E3}, relative RMS {s.RelativeRms:E3}, " +
+            Console.WriteLine($"BARK_F16 {stage} golden: {s.Rows} steps, max abs logit diff {s.MaxAbs:E3}, relative RMS {s.RelativeRms:E3}, " +
                 $"argmax mismatches {s.ArgmaxMismatches} (at a reference margin of at least {NearTieMargin}: {s.ClearMismatches})");
         foreach (var (stage, s) in results)
         {
-            Assert.Equal(DensePrecision.Bf16, s.Precision);
+            Assert.Equal(DensePrecision.F16, s.Precision);
             Assert.True(s.ClearMismatches == 0, $"{stage}: {s.ClearMismatches} clear argmax mismatches");
-            Assert.True(s.RelativeRms < 0.003, $"{stage}: relative RMS logit error {s.RelativeRms:E3}");
+            Assert.True(s.RelativeRms < 0.0005, $"{stage}: relative RMS logit error {s.RelativeRms:E3}");
         }
     }
 
@@ -127,9 +127,8 @@ public sealed class BarkReferenceGoldenTests
     }
 
     /// <summary>
-    /// The coarse stage on the opt-in Q8_0 path. Measured 2026-12-19: window 1 has one argmax flip at a reference margin of
-    /// 0.0948 (past the 0.05 near-tie bound that a default must meet), so Q8 stays opt-in and this test holds the measured
-    /// state as a regression bound: at most one clear flip over the three windows, relative RMS under 5%.
+    /// The coarse stage on the opt-in Q8_0 path: no argmax mismatch where the reference's margin is at least 0.05 logits, and a relative RMS logit error under 0.5% (0.25 to 0.32% measured
+    /// on 2027-01-01). Until then the inputs were rounded to 8 bits too, and window 1 had one clear mismatch.
     /// </summary>
     [Fact]
     public void CoarseStage_TeacherForced_Q8_StaysWithinQ8Bounds()
@@ -142,10 +141,9 @@ public sealed class BarkReferenceGoldenTests
             Console.WriteLine($"BARK_Q8 coarse window {w} golden: prompt {promptLength}, {s.Rows} steps, max abs logit diff {s.MaxAbs:E4}, " +
                 $"relative RMS {s.RelativeRms:E3}, argmax mismatches {s.ArgmaxMismatches} (at a reference margin of at least {NearTieMargin}: {s.ClearMismatches})");
         }
-        Assert.True(results.Sum(r => r.Item3.ClearMismatches) <= 1,
-            $"clear argmax flips (reference margin of at least {NearTieMargin}): {results.Sum(r => r.Item3.ClearMismatches)}, measured 1 on 2026-12-19");
+        Assert.Equal(0, results.Sum(r => r.Item3.ClearMismatches));
         foreach (var (w, _, s) in results)
-            Assert.True(s.RelativeRms < 0.05, $"coarse window {w} relative RMS logit error {s.RelativeRms:E3}");
+            Assert.True(s.RelativeRms < 0.005, $"coarse window {w} relative RMS logit error {s.RelativeRms:E3}");
     }
 
     private const double NearTieMargin = 0.05;

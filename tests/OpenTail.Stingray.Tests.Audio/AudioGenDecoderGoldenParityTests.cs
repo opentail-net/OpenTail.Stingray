@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Audio.AudioGen;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Tests.Audio;
 
@@ -21,8 +22,10 @@ public sealed class AudioGenDecoderGoldenParityTests : HeavyTestBase
     private static string? FindRepoFile(string relativePath) => OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindRepoOrModel(relativePath);
 
 
-    [Fact]
-    public void Step_RealWeights_MatchesGoldenOutput()
+    [Theory]
+    [InlineData(DensePrecision.F16, 0.9999999)]
+    [InlineData(DensePrecision.Q8, 0.9998)]
+    public void Step_RealWeights_MatchesGoldenOutput(DensePrecision precision, double least)
     {
         string? modelPath = FindRepoFile("models/audiogen-medium/audiogen-medium-lm.safetensors");
         Assert.SkipUnless(modelPath != null, "models/audiogen-medium/audiogen-medium-lm.safetensors not found");
@@ -50,7 +53,7 @@ public sealed class AudioGenDecoderGoldenParityTests : HeavyTestBase
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         using var loader = SafetensorsLoader.Open(modelPath!);
-        var weights = new AudioGenTransformerWeights(loader);
+        var weights = new AudioGenTransformerWeights(loader, precision);
 
         // Fake "encoder" (T5-large description conditioner) hidden state stand-in, matching the
         // oracle's deterministic 4-position, all-0.05 raw T5-dim (1024) input -- PrepareCrossAttention
@@ -100,6 +103,7 @@ public sealed class AudioGenDecoderGoldenParityTests : HeavyTestBase
             }
         }
         double cosine = dot / (Math.Sqrt(normA) * Math.Sqrt(normB));
-        Assert.True(cosine > 0.999, $"cosine similarity {cosine} too low vs golden AudioGen decoder logits");
+        Console.WriteLine($"AudioGen decoder in {precision}: cosine {cosine:F9}");
+        Assert.True(cosine > least, $"cosine similarity {cosine} too low vs golden AudioGen decoder logits");
     }
 }

@@ -25,7 +25,7 @@ public sealed class BarkFastTests
             for (int i = 0; i < order.Length; i++)
                 if (at < (sum += weights[i])) { expected = order[i]; break; }
 
-            Assert.Equal(expected, BarkPipeline.SampleFrom(logits, Temperature, topK, new Random(round)));
+            Assert.Equal(expected, TopKSampler.Sample(logits, Temperature, topK, new Random(round)));
         }
     }
 }

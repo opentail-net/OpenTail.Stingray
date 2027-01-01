@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics;
 
 namespace OpenTail.Stingray.Audio.Primitives;
 
@@ -156,6 +157,27 @@ public static class DenseKernels
 
     /// <summary>In-place SiLU/Swish: x *= sigmoid(x).</summary>
     public static void SiluInPlace(Span<float> x) => SimdKernels.SiluInPlace(x);
+
+    /// <summary>ELU: a value from zero up stays (the exponential of vectors is not exactly 1 at 0), and x below it becomes e^x - 1. A long array is shared out between the threads.</summary>
+    public static void EluInPlace(float[] x)
+    {
+        const int Block = 1 << 15;
+        if (x.Length <= Block) EluInPlace(x.AsSpan());
+        else Parallel.For(0, (x.Length + Block - 1) / Block, b => EluInPlace(x.AsSpan(b * Block, Math.Min(Block, x.Length - b * Block))));
+    }
+
+    /// <inheritdoc cref="EluInPlace(float[])"/>
+    public static void EluInPlace(Span<float> x)
+    {
+        int i = 0;
+        for (; i <= x.Length - Vector256<float>.Count; i += Vector256<float>.Count)
+        {
+            Vector256<float> v = Vector256.Create<float>(x[i..]);
+            Vector256.ConditionalSelect(Vector256.GreaterThanOrEqual(v, Vector256<float>.Zero), v, Vector256.Exp(v) - Vector256<float>.One).CopyTo(x[i..]);
+        }
+        for (; i < x.Length; i++)
+            if (!(x[i] >= 0f)) x[i] = MathF.Exp(x[i]) - 1f;
+    }
 
     /// <summary>In-place softmax on Span, float-accumulated. Explicit max-subtraction, not
     /// <c>TensorPrimitives.SoftMax(x, x)</c> -- confirmed root cause (2026-09-05) of Chatterbox's

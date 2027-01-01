@@ -73,7 +73,7 @@ public static class HiFTVocoderKernels
             {
                 x = Conv1dSamePad(x, inCh, t, f0w.ConvWeight[i], f0w.ConvBias[i], outCh, kernel);
             }
-            EluInPlace(x);
+            DenseKernels.EluInPlace(x);
             inCh = outCh;
         }
 
@@ -634,12 +634,6 @@ public static class HiFTVocoderKernels
     {
         for (int i = 0; i < x.Length; i++)
             if (x[i] < 0f) x[i] *= slope;
-    }
-
-    private static void EluInPlace(float[] x)
-    {
-        for (int i = 0; i < x.Length; i++)
-            if (x[i] < 0f) x[i] = MathF.Exp(x[i]) - 1f;
     }
 }
 

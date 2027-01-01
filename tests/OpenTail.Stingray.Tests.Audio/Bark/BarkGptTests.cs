@@ -105,12 +105,11 @@ public sealed class BarkGptTests
     }
 
     /// <summary>
-    /// The Q8_0 path: prefill and the step loop agree to Q8_0 error only. A step rounds its inputs to int8; a prompt of this length (40) meets the same weights with its inputs as floats, which is
-    /// faster for many rows and more exact (<see cref="DenseMatrix.ApplyRows"/>, since 2027-01-01). Layer 0's keys and values depend on the normalised embeddings and one matrix only, so there the
-    /// prompt's must be the nearer to those of the float32 model.
+    /// The Q8_0 path: a step and a prompt both meet the weights with their inputs as floats (<see cref="DenseMatrix.ApplyRows"/>), so they agree to float rounding although they take different roads.
+    /// Layer 0's keys and values depend on the normalised embeddings and one matrix only, so what they are off by there is the rounding of the weights.
     /// </summary>
     [Fact]
-    public void SemanticStage_Prefill_Q8_MatchesTheStepLoopWithinQ8Error()
+    public void SemanticStage_Prefill_Q8_MatchesTheStepLoop()
     {
         string? path = CheckpointPath();
         Assert.SkipUnless(path is not null, "Bark checkpoint not found (set STINGRAY_BARK_BIN).");
@@ -136,8 +135,8 @@ public sealed class BarkGptTests
         floats.Prefill(floats.TokenEmbeddings(tokens), exact);
         double stepError = FirstLayerError(stepped, exact), prefillError = FirstLayerError(prefilled, exact);
         Console.WriteLine($"BARK_Q8 layer 0 keys and values against float32: steps {stepError:E3}, prefill {prefillError:E3}");
-        Assert.True(stepError < 0.02, $"layer 0 of the step loop is off by {stepError:E3}");
-        Assert.True(prefillError < stepError, $"layer 0 of prefill ({prefillError:E3}) should be nearer to float32 than that of the step loop ({stepError:E3})");
+        Assert.True(stepError < 0.004, $"layer 0 of the step loop is off by {stepError:E3}");
+        Assert.Equal(stepError, prefillError, 1e-5);
 
         double sqDiff = 0, sqRef = 0;
         for (int v = 0; v < last.Length; v++)
@@ -148,7 +147,7 @@ public sealed class BarkGptTests
         }
         double relRms = Math.Sqrt(sqDiff / sqRef);
         Console.WriteLine($"BARK_Q8 prefill vs step: relative RMS logit diff {relRms:E3}, argmax equal {ArgMaxOf(last) == ArgMaxOf(prefillLast)}");
-        Assert.True(relRms < 0.05, $"prefill logits differ from the step loop by relative RMS {relRms:E3}");
+        Assert.True(relRms < 1e-4, $"prefill logits differ from the step loop by relative RMS {relRms:E3}");
     }
 
     /// <summary>Relative RMS difference of the first layer's keys and values.</summary>

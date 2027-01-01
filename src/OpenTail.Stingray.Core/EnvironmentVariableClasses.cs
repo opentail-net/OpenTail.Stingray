@@ -15,6 +15,7 @@ public static class EnvironmentVariableClasses
 {
     private static readonly FrozenDictionary<string, string> Map = new Dictionary<string, string>(StringComparer.Ordinal)
     {
+        ["STINGRAY_AUDIOCRAFT_Q8"] = "expert",
         ["STINGRAY_AUDIOGEN_DIR"] = "stable",
         ["STINGRAY_MUSICGEN_DIR"] = "stable",
         ["STINGRAY_VIDEO_MODEL"] = "stable",

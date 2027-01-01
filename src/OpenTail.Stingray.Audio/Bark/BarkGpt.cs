@@ -31,14 +31,14 @@ public static class BarkArchitecture
 /// checkpoint. Sampling and the generation loop are later stages.
 /// </para>
 /// <para>
-/// Precision of the layers' matrices and the head (<see cref="Q8EnvironmentVariable"/>): a step reads all of them, so its time goes with their size. Float32 is the default: over 32 clips
-/// each (2027-01-01) Whisper base read 30 of them back word for word, 28 in Q8_0 and 25 in bfloat16, with 4.31, 4.17 and 4.22 of 5 for predicted naturalness. That bfloat16 is worse than
-/// Q8_0 there says how much of it is chance, but it was not shown to be as good. The embeddings, the LayerNorms and the fine model always stay float32.
+/// Precision of the layers' matrices and the head (<see cref="Q8EnvironmentVariable"/>): a step reads all of them, so its time goes with their size. 16-bit floats are the default: on the same codes they
+/// draw another one than float32 in 0.02% of the steps. Q8_0 draws another one in 0.44% (semantic) and 0.69% (coarse); over 32 clips each (2027-01-01) Whisper base read fewer of them
+/// back word for word, so it was not shown to be as good. The embeddings, the LayerNorms and the fine model always stay float32.
 /// </para>
 /// </summary>
 public sealed class BarkCausalGpt
 {
-    /// <summary>Environment switch for the precision: <c>1</c> means Q8_0, <c>16</c> bfloat16; unset or any other value means float32.</summary>
+    /// <summary>Environment switch for the precision: <c>1</c> means Q8_0 and <c>0</c> float32; unset or any other value means 16-bit floats.</summary>
     public const string Q8EnvironmentVariable = "STINGRAY_TTS_BARK_Q8";
 
     private readonly float[] _tokenEmbed;     // [vocabIn * 768]
@@ -80,7 +80,7 @@ public sealed class BarkCausalGpt
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(contains);
         const int D = BarkArchitecture.Hidden;
-        DensePrecision stored = precision ?? DenseMatrix.PrecisionFrom(Q8EnvironmentVariable, DensePrecision.Float32);
+        DensePrecision stored = precision ?? DenseMatrix.PrecisionFrom(Q8EnvironmentVariable, DensePrecision.F16);
 
         var weights = new BarkWeights(read, contains, prefix);
         return new BarkCausalGpt(

@@ -222,7 +222,7 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
         var output = new List<int>();
         for (int i = 0; i < SemanticMaxNewTokens && st.Position < BarkArchitecture.BlockSize; i++)
         {
-            int token = SampleFrom(logits, SemanticTemperature, SemanticTopK, rng);
+            int token = TopKSampler.Sample(logits, SemanticTemperature, SemanticTopK, rng);
             output.Add(token);
             if (token == SemanticEosToken) break;
             logits = _semantic.Step(token, st, vocabulary);
@@ -269,7 +269,7 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             int n = Math.Min(CoarseWindow, outLen - total);
             for (int j = 0; j < n; j++)
             {
-                int token = books[j % 2].Start.Value + SampleFrom(logits, CoarseTemperature, CoarseTopK, rng);
+                int token = books[j % 2].Start.Value + TopKSampler.Sample(logits, CoarseTemperature, CoarseTopK, rng);
                 coarse.Add(token);
                 total++;
                 if (j + 1 == n) break;
@@ -308,7 +308,7 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
             {
                 float[][] logits = _fine.Logits(buffer, k, from: rel);
                 for (int b = rel; b < window; b++)
-                    buffer[b][k] = SampleFrom(logits[b - rel].AsSpan(0, BarkCodec.CodebookSize), FineTemperature, topK: 0, rng: rng);
+                    buffer[b][k] = TopKSampler.Sample(logits[b - rel].AsSpan(0, BarkCodec.CodebookSize), FineTemperature, topK: 0, rng: rng);
             }
         }
 
@@ -412,45 +412,4 @@ public sealed class BarkPipeline : ITextToSpeechPipeline
 
     /// <summary>x[-n:] as Python slices it: n = 0 gives the whole array, the reference's quirk, kept so the edge matches HF.</summary>
     private static int[] PythonTail(int[] x, int n) => n == 0 ? x : x[Math.Max(0, x.Length - n)..];
-
-    /// <summary>Samples an index with temperature and optional top-k (the likeliest first), as torch's multinomial over the kept logits.</summary>
-    internal static int SampleFrom(ReadOnlySpan<float> logits, float temperature, int topK, Random rng)
-    {
-        int[] candidates;
-        if (topK > 0 && topK < logits.Length)
-        {
-            // The queue holds the best so far, the least of them on top: one comparison for most of the ten thousand.
-            var best = new PriorityQueue<int, float>(topK);
-            for (int i = 0; i < topK; i++) best.Enqueue(i, logits[i]);
-            best.TryPeek(out _, out float least);
-            for (int i = topK; i < logits.Length; i++)
-                if (logits[i] > least)
-                {
-                    best.EnqueueDequeue(i, logits[i]);
-                    best.TryPeek(out _, out least);
-                }
-            candidates = new int[topK];
-            for (int i = topK - 1; i >= 0; i--) candidates[i] = best.Dequeue();
-        }
-        else candidates = [.. Enumerable.Range(0, logits.Length)];
-
-        double max = double.NegativeInfinity;
-        foreach (int c in candidates) max = Math.Max(max, logits[c] / temperature);
-        var weights = new double[candidates.Length];
-        double total = 0;
-        for (int i = 0; i < candidates.Length; i++)
-        {
-            weights[i] = Math.Exp(logits[candidates[i]] / temperature - max);
-            total += weights[i];
-        }
-        double r = rng.NextDouble() * total;
-        double acc = 0;
-        for (int i = 0; i < candidates.Length; i++)
-        {
-            acc += weights[i];
-            if (r < acc) return candidates[i];
-        }
-        return candidates[^1];
-    }
-
 }

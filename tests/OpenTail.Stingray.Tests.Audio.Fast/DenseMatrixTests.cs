@@ -23,7 +23,7 @@ public sealed class DenseMatrixTests
     [InlineData(DensePrecision.Float32, 1200, 768)]
     [InlineData(DensePrecision.NativeBf16, 96, 64)]
     [InlineData(DensePrecision.NativeBf16, 1200, 768)]
-    [InlineData(DensePrecision.Bf16, 1200, 768)]
+    [InlineData(DensePrecision.F16, 1200, 768)]
     [InlineData(DensePrecision.Q8, 96, 64)]
     [InlineData(DensePrecision.Q8, 1200, 768)]
     public void Apply_ForARangeOfOutputs_IsThatPartOfTheWhole(DensePrecision precision, int outDim, int inDim)
@@ -38,52 +38,52 @@ public sealed class DenseMatrixTests
         Assert.Throws<ArgumentOutOfRangeException>(() => matrix.Apply(x, ..(outDim + 1)));
     }
 
-    /// <summary>Rounded to bfloat16 each weight is off by at most one part in 256 (half of its last bit), and many rows give what single rows give.</summary>
-    [Fact]
-    public void Bf16_RoundsToTheNearest_AndRowsAgreeWithSingleSteps()
+    /// <summary>As a 16-bit float each weight is off by at most one part in 2048 (half of its last bit; the smallest ones by half of the smallest step), and a few or many rows give what single rows give.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(9)]
+    public void F16_RoundsToTheNearest_AndRowsAgreeWithSingleSteps(int rows)
     {
-        const int OutDim = 192, InDim = 768, Rows = 5;
+        const int OutDim = 192, InDim = 768;
         var rng = new Random(8);
-        float[] weight = Values(rng, OutDim * InDim), x = Values(rng, Rows * InDim), together = new float[Rows * OutDim];
-        var matrix = DenseMatrix.Create(weight, OutDim, InDim, DensePrecision.Bf16);
+        float[] weight = Values(rng, OutDim * InDim), x = Values(rng, rows * InDim), together = new float[rows * OutDim];
+        var matrix = DenseMatrix.Create(weight, OutDim, InDim, DensePrecision.F16);
+        Assert.Equal(DensePrecision.F16, matrix.Precision);
 
         for (int row = 0; row < OutDim; row += 50)
         {
             float[] stored = matrix.Row(row);
-            for (int i = 0; i < InDim; i++) Assert.True(Math.Abs(stored[i] - weight[row * InDim + i]) <= Math.Abs(weight[row * InDim + i]) / 256, $"{stored[i]} for {weight[row * InDim + i]}");
+            for (int i = 0; i < InDim; i++) Assert.True(Math.Abs(stored[i] - weight[row * InDim + i]) <= Math.Max(Math.Abs(weight[row * InDim + i]) / 2048, 3e-8f), $"{stored[i]} for {weight[row * InDim + i]}");
         }
-        matrix.ApplyRows(x, together, Rows);
-        for (int r = 0; r < Rows; r++)
+        matrix.ApplyRows(x, together, rows);
+        for (int r = 0; r < rows; r++)
         {
             float[] alone = matrix.Apply(x[(r * InDim)..((r + 1) * InDim)]);
             for (int o = 0; o < OutDim; o++) Assert.Equal(alone[o], together[r * OutDim + o], tolerance: 2e-5f);
         }
     }
 
-    /// <summary>Q8 weights take another road from 32 rows on. Both stay within the rounding of the weights, and the one for many rows is the closer.</summary>
-    [Fact]
-    public void ApplyRows_InQ8_IsCloseToFloatsOnBothRoads()
+    /// <summary>Q8 weights meet the inputs as floats however many rows there are: each result is that of the matrix's own rows as floats, so nothing but the weights is rounded.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(7)]
+    [InlineData(40)]
+    public void ApplyRows_InQ8_RoundsOnlyTheWeights(int rows)
     {
         const int OutDim = 192, InDim = 768;
         var rng = new Random(6);
-        float[] weight = Values(rng, OutDim * InDim), x = Values(rng, 33 * InDim);
-        var exact = DenseMatrix.Create(weight, OutDim, InDim, DensePrecision.Float32);
-        var q8 = DenseMatrix.Create(weight, OutDim, InDim, DensePrecision.Q8);
+        float[] x = Values(rng, rows * InDim);
+        var q8 = DenseMatrix.Create(Values(rng, OutDim * InDim), OutDim, InDim, DensePrecision.Q8);
+        Assert.Equal(DensePrecision.Q8, q8.Precision);
+        var floats = DenseMatrix.Create([.. Enumerable.Range(0, OutDim).SelectMany(q8.Row)], OutDim, InDim, DensePrecision.Float32);
 
-        double Error(int rows)
-        {
-            float[] expected = new float[rows * OutDim], actual = new float[rows * OutDim];
-            exact.ApplyRows(x, expected, rows);
-            q8.ApplyRows(x, actual, rows);
-            double off = 0, power = 0;
-            for (int i = 0; i < actual.Length; i++) { off += Math.Pow(actual[i] - expected[i], 2); power += Math.Pow(expected[i], 2); }
-            return Math.Sqrt(off / power);
-        }
-
-        double few = Error(31), many = Error(33);
-        Assert.True(few < 0.02, $"31 rows: relative error {few}");
-        Assert.True(many < 0.01, $"33 rows: relative error {many}");
-        Assert.True(many < few, $"33 rows ({many}) should be closer than 31 ({few})");
+        float[] expected = new float[rows * OutDim], actual = new float[rows * OutDim];
+        floats.ApplyRows(x, expected, rows);
+        q8.ApplyRows(x, actual, rows);
+        for (int i = 0; i < actual.Length; i++) Assert.Equal(expected[i], actual[i], tolerance: 2e-5f);
+        if (rows == 1) Assert.Equal(actual, q8.Apply(x));
     }
 
     /// <summary>A matrix that is Q4_K in its file gives what its own rows as floats give, for one row, some outputs, and few and many rows at once.</summary>

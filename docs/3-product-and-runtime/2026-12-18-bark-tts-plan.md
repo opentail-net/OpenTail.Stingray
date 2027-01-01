@@ -238,3 +238,18 @@ most one exact clip fewer and at most 0.1 less for naturalness.
 
 So float32 stays. Much of this must be chance, as bfloat16 is nearer to float32 than Q8_0 and did worse, but it could not be shown to be as good: worked out from the probabilities of every step over two whole
 clips, any outcome can be up to 19 points more or less likely in bfloat16. Nearly all of that comes from the coarse stage.
+
+**Later that day: 16-bit floats (F16) took bfloat16's place and became the default.** They have the same size and are about ten times closer. And the inputs of an 8-bit matrix are not rounded any more, which costs no time
+([why](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md#exact-inputs)). Counting right words in 32 clips turned out to be mostly luck, so the forms were compared step by step: float32 wrote 24 clips of words (11,476 steps) and
+four clips of sound codes (3,670 steps), and every form read exactly those. The chance that a step draws another code than in float32:
+
+| Weights | Words | Sound codes |
+|---|---|---|
+| F16 (`=16`, the default now) | 0.02% | 0.02% |
+| bfloat16 (removed) | 0.22% | 0.19% |
+| Q8_0, inputs as floats (`=1`) | 0.44% | 0.69% |
+| Q8_0, inputs rounded (before) | 0.81% | 1.16% |
+
+Timed in turn on a quiet computer, "The meeting starts at nine…", seed 42 (and "Wow, that was…", seed 1), seconds of work per second of speech: float32 3.62 and 3.63 (4.07), F16 **2.96 and 2.98**. Highest memory 3.3 to 2.2 GB.
+
+With the words network in F16 and the sound-code network in Q8_0 it takes 2.65 and 2.68 (2.97). Of the 32 clips 26 had every word right, where float32 had 30, and the naturalness was the same (4.31). So this mix is not the default.

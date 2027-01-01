@@ -162,3 +162,7 @@ Seconds of work per second of speech, without loading. The sound files of the de
 4.2 s; the small one 5.0 to 5.2 s, now 4.4 to 4.9 s. The small one reads about 2.7 GB of weights a frame, so the speed of the memory limits it. Whisper base reads the four new clips back word for word.
 
 `KyutaiPrecisionTests` (runs on request only): the default weights change none of 58 text and 1,344 sound choices. 8 bits stay opt-in: they change 189 of the 1,344, and whether that can be heard has not been measured.
+
+**Later that day: the large network in 8 bits by default.** An 8-bit matrix does not round its inputs any more ([why](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md#exact-inputs)). Of 1,344 sound choices the large network then changes 17, all near ties (float32 preferred its own by at most 0.024
+logits), and none of the 58 of the text; the small one changes 69 and some are no near ties (0.24), so it keeps the weights of the file. In turn on a quiet computer, "The meeting starts at nine…", seed 42: 2.10 and 2.10 to **1.75 and 1.77** s of work per second of speech, highest memory 6.0 to 5.0 GB.
+32 clips in each form (two sentences, seeds 1 to 16): Whisper base reads all 32 back word for word in both, and the predicted naturalness is 4.39 before and 4.40 after. `STINGRAY_TTS_KYUTAI_Q8`: `0` the weights of the file for both networks, `1` 8 bits for both, unset the large one only.

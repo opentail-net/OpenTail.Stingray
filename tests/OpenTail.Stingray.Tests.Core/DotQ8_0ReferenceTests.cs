@@ -1,3 +1,4 @@
+using OpenTail.Stingray.Core;
 using OpenTail.Stingray.Cpu;
 
 namespace OpenTail.Stingray.Tests.Core;
@@ -42,6 +43,26 @@ public sealed unsafe class DotQ8_0ReferenceTests
         double tolerance = 1e-5 * absSum + 1e-6;
         Assert.True(Math.Abs(got - expected) <= tolerance,
             $"DotQ8_0 {got:G9} vs ggml-dequantized reference {expected:G9} (tolerance {tolerance:G3}, {numBlocks} blocks)");
+    }
+
+    /// <summary>A few inputs at once give the bits of each alone, whichever way they are paired up.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void MatMulFloatInputs_GivesTheDotOfEachInputAlone(int inputs)
+    {
+        const int Blocks = 5, Cols = Blocks * BlockValues, Rows = 70;
+        byte[] weights = [.. Enumerable.Range(0, Rows).SelectMany(r => MakeRow(Blocks, 200 + r))];
+        float[] x = MakeInput(inputs * Cols, 7), actual = new float[inputs * Rows];
+        fixed (byte* w = weights)
+        fixed (float* xp = x, y = actual)
+        {
+            SimdKernels.MatMulFloatInputs(y, w, xp, inputs, Rows, Cols, DType.Q8_0);
+            for (int i = 0; i < inputs; i++)
+                for (int r = 0; r < Rows; r++) Assert.Equal(SimdKernels.DotQ8_0(w + r * Blocks * BlockBytes, xp + i * Cols, Cols), actual[i * Rows + r]);
+        }
     }
 
     /// <summary>ggml's dequantize_row_q8_0, transcribed: y = qs[j] * d.</summary>

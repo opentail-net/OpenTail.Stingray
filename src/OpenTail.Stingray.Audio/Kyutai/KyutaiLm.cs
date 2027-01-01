@@ -140,13 +140,14 @@ public static class KyutaiMath
 public sealed class KyutaiLm
 {
     /// <summary>
-    /// Precision of the per-step weights of the LM and the depformer: <c>1</c> stores them as Q8_0 (faster, changes some audio
-    /// predictions); unset or anything else keeps the checkpoint's own bfloat16, which loses nothing.
+    /// Precision of the per-step weights: <c>1</c> stores those of the LM and the depformer as Q8_0 (fastest, changes some audio
+    /// predictions), <c>0</c> keeps the checkpoint's own bfloat16 for both, which loses nothing; unset or anything else is Q8_0 for
+    /// the LM and bfloat16 for the depformer, which changes near ties only.
     /// </summary>
     public const string Q8EnvironmentVariable = "STINGRAY_TTS_KYUTAI_Q8";
 
     internal static DensePrecision DefaultPrecision =>
-        Environment.GetEnvironmentVariable(Q8EnvironmentVariable) == "1" ? DensePrecision.Q8 : DensePrecision.NativeBf16;
+        Environment.GetEnvironmentVariable(Q8EnvironmentVariable) == "0" ? DensePrecision.NativeBf16 : DensePrecision.Q8;
 
     private readonly float[][] _audioEmb;      // [32][2049 * 2048]
     private readonly float[] _textEmb;         // [8001 * 2048]

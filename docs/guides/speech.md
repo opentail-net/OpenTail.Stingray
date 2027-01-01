@@ -18,18 +18,18 @@ stingray tts -e kokoro -m models/_models/kokoro-82m-q8_0.gguf -v af_heart --voic
 |---|---|---|
 | **Piper** | You want it fast and light | Faster than real time (about 0.4x of the audio length) |
 | **Kokoro** | Good quality, many voices | About 0.55x |
-| **MOSS-TTS-Nano** | Small (193 MB) and fast, and it can **clone a voice** from a short sample | About 0.5x, or 0.8x when it copies a sample |
+| **MOSS-TTS-Nano** | Small (193 MB) and fast, and it can **clone a voice** from a short sample | About 0.2x; more when it copies a sample |
 | **NeuTTS 2E** | Nine English speakers with moods (`-v "paul happy"`) | About 0.8x |
-| **Chatterbox-Turbo** | More expressive | About 2x |
+| **Chatterbox-Turbo** | More expressive | About 1.3x |
 | **VoxCPM2** | Describe the voice in words, or **clone a voice** from a short sample; 30 languages | About 1.9x, or 2 to 2.5x when it copies a sample |
 | **Higgs Audio v3** | **Moods, whispering, shouting, laughter and pauses** by tags, and it can clone a voice | About 3.3x |
-| **VibeVoice** (1.5B or 7B) | A **conversation of up to four people** in one recording, with six built-in voices (`-v michael`), and it can clone each voice | About 3.7x |
+| **VibeVoice** (1.5B or 7B) | A **conversation of up to four people** in one recording, with six built-in voices (`-v michael`), and it can clone each voice | About 2x (1.5B) or 6x (7B) |
 | **Dia** | Two people talking, with `(laughs)` and the like | About 5x, and 12 s more for each piece |
-| **Bark** | Ten English speakers with a natural, chatty manner | About 5x |
+| **Bark** | Ten English speakers with a natural, chatty manner | About 3x |
 | **Parler-TTS** | Describe the voice in words | About 7x |
 | **Fish Speech S2 Pro** | Highest quality here | About 11x |
 | **F5-TTS** | **Clone a voice** from a short sample | About 4.5x, or 2x with `--nfe 7` |
-| **XTTS-v2** | **Clone a voice** from a short sample | See [RUNNING.md](../RUNNING.md) |
+| **XTTS-v2** | **Clone a voice** from a short sample | About 0.6x |
 
 "About 2x" means generating 1 second of audio takes about 2 seconds. A GPU (`-g`/`--backend`)
 changes this; measured rows are in [RUNNING.md](../RUNNING.md).

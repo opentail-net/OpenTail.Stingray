@@ -19,7 +19,7 @@ Started on 2027-01-01 at the owner's wish: every voice should carry a C++ time a
 | Higgs Audio v3 4B, Q8_0 | 2.89 | 3.06 and 3.16 | level, ours slightly ahead | audio.cpp | 12.2 s for 4.00 s, 12.9 s for 4.08 s |
 | MOSS Nano 100M, Q8_0 | **0.16 to 0.19** (2027-01-01; 0.49 to 0.55 that morning) | 0.20 to 0.24 | **ours, about 1.3 times** | audio.cpp | 12 runs, in turn with ours: 0.67 to 0.91 s for 3.20 to 3.84 s |
 | XTTS-v2, Q8_0 | **0.58 to 0.67** (2027-01-01; 2.56 and 2.88 that morning) | 0.88 to 0.94 | **ours, 1.3 to 1.6 times** | audio.cpp | 4 runs, in turn with ours: 3.0 and 3.3 s for 3.48 s, 3.6 and 3.6 s for 3.85 s |
-| Bark Small | **3.79 to 3.97** (2027-01-01; 4.07 to 4.77 that morning), full precision | 2.77 and 2.77, Q8_0 | **C++, about 1.4 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
+| Bark Small | **2.96 and 2.98** (2027-01-01; 4.07 to 4.77 that morning), 16-bit floats | 2.77 and 2.77, Q8_0 | **C++, about 1.07 times** | CrispASR | 21.9 s for 7.92 s, 20.4 s for 7.36 s; one clip lacks its second sentence, the other has wrong words |
 
 Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TTS.
 
@@ -37,7 +37,7 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
   moved by no more than about a fifth, up or down.
   - *What audio.cpp changed:* the old version kept nothing between frames and read the prompt and all speech so far again for each one; in the small network that writes the 16 codes of a frame it also began again for every code. The new one has a key/value cache in both
     (`global_transformer.cpp`, `local_frame_decoder.cpp`). We have had both caches since September.
-  - *What we changed:* (1) both networks calculate with the file's own 8 bits (`DenseMatrix.FromQ8`) and round their inputs to 8 bits, as audio.cpp does, where we unpacked about 340 MB and 570 MB of floats for every frame; (2) a whole frame is written with the thread pool
+  - *What we changed:* (1) both networks calculate with the file's own 8 bits (`DenseMatrix.FromQ8`) and rounded their inputs to 8 bits, as audio.cpp does (not any more, [see below](#exact-inputs)), where we unpacked about 340 MB and 570 MB of floats for every frame; (2) a whole frame is written with the thread pool
     awake (`SimdKernels.ForWriting`); (3) the go-on question no longer reads its row twice; (4) the sound goes through the codec layer that Fish Speech and Qwen3-TTS use (`CodecTransformerKernels`), with a position table, where ours had turned, normed and bent every row on one thread.
   - *40 frames (3.2 s of speech), processor, in a program that has already run once:*
 
@@ -54,15 +54,16 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
     Whisper base: ours now 10, ours before 8, audio.cpp 11; by Whisper medium ours now 11. The test against audio.cpp's own first logits and token passes.
 - **Next (owner, 2027-01-01, top of the list): the same for the voices of the same shape.** Found by reading the code; nothing here is measured yet. For each: times and highest memory before and after, words checked, and a change stays only if it is measured faster.
   - [x] **XTTS-v2** (2027-01-01): 2.56 and 2.88 to **0.67 and 0.58 to 0.60**, highest memory 2.7 to 1.5 to 1.7 GB, loading 6.6 to 1.7 s. [Below](#xtts-v2).
-  - [x] **Bark Small** (2027-01-01): 4.58 to 4.77 to **3.79 to 3.97** in full precision, the sound files the same byte for byte, highest memory 4.2 to 3.3 GB; 8 bits 2.78 to 3.03 to 2.31 to 2.58. Neither 8 nor 16 bits
-    could be shown to speak as well, so full precision stays the default. [All of it](../../3-product-and-runtime/2026-12-18-bark-tts-plan.md#speed-pass-2027-01-01).
+  - [x] **Bark Small** (2027-01-01): 4.58 to 4.77 to **3.79 to 3.97** in full precision, the sound files the same byte for byte, highest memory 4.2 to 3.3 GB; 8 bits 2.78 to 3.03 to 2.31 to 2.58. Then 16-bit floats became the default,
+    which choose the same codes in all but 0.02% of the steps: in turn with full precision, on a quieter computer, 3.62 and 3.63 to **2.96 and 2.98**, highest memory 3.3 to 2.2 GB. 8 bits were not shown to speak as well. [All of it](../../3-product-and-runtime/2026-12-18-bark-tts-plan.md#speed-pass-2027-01-01).
   - [x] **Kyutai** (2027-01-01): 2.66 to **2.16** and 2.68 to **2.33** s per second of speech, the sound files the same byte for byte, memory level at 6.1 to 6.2 GB.
+    Then its large network in 8 bits with exact inputs, in turn on a quiet computer: 2.10 and 2.10 to **1.75 and 1.77**, highest memory 6.0 to 5.0 GB. 32 clips each: every word right in all of them, before and after; naturalness 4.39 and 4.40. So this is the default now.
     Its small network runs 32 times a frame and reads 2.7 GB for it, so the speed of the memory limits the rest. [Stages and the 8-bit mode](../../done/2026-12-18-kyutai-tts-plan.md#second-performance-pass-2027-01-01). No C++ time yet.
   - [x] **Chatterbox Turbo** (2027-01-01): 1.57 to 1.67 to **1.26 to 1.30** and 1.44 to 1.50 to **1.18 to 1.20** (three rounds, old and new in turn), memory level at 1.5 to 1.7 GB. Its GPT-2 is the shared one now and reads the 4-bit matrices where
     they lie in the file; the choice of a token sorts once instead of twice. Writing the codes went from 2.4 to 2.9 s to 1.6 to 1.7 s; the sound takes 2.5 to 2.6 s as before. Of 16 clips each (seeds 1 to 8) Whisper base read all back word for word before and after; naturalness 3.73 and 3.65 of 5, within the spread
     between seeds (0.4 to 0.5). Not done: the first 376 rows of every prompt, the built-in voice, are always the same. Kept between sentences they would save a server most of 0.55 s a sentence, for about 75 MB.
   - [x] **VoxCPM2** (2027-01-01): 2.56 to 2.67 to **1.85 to 1.88**, the sound files the same byte for byte, highest memory 5.3 to 4.7 GB. A longer text 2.63 to 1.78, copying a clip of 16 s 5.08 to 2.54. [Below](#voxcpm2).
-  - [ ] **MusicGen and AudioGen** (music and sounds, one shared network): floats, pool not kept awake. No checkpoint found in the model folders.
+  - [x] **MusicGen and AudioGen** (2027-01-01; music and sounds, one shared network): 1.71 to **1.22 to 1.29** and 5.23 to 5.30 to **2.82 to 2.89** s per second of sound, highest memory 2.5 to 1.8 GB and 7.7 to 5.5 GB, in 8 bits, which fit their prompts as well. [Below](#musicgen).
   - Not of this shape: Orpheus, NeuTTS, Qwen3-TTS, Higgs and VibeVoice write with the main engine, which does both already; Kokoro, Piper and MeloTTS do not write step by step.
 - <a id="xtts-v2"></a>**XTTS-v2: now ahead.** Copying the Kokoro sample clip, processor, 8 threads; each row is the two sentences (seed 42, seed 1):
 
@@ -84,8 +85,8 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
     | Q8_0 | 31 of 32 | 4.04 | 1, by 0.009 logits | 0.16 dB apart |
 
     audio.cpp's clips were read back word for word in 16 of 16 (seeds 1 to 8), with 4.15 for naturalness. The checks against the original (PyTorch) pass in every stage; float32 is within 0.0000013 of it.
-- **Bark Small: what is left is the precision.** CrispASR runs an 8-bit model in 0.39 GB, we run the full-precision checkpoint in 3.3 GB. In 8 bits (`STINGRAY_TTS_BARK_Q8=1`) ours takes 2.31 to 2.58 against its 2.77, but of 32 clips 28 had every word right, where full precision had 30.
-  CrispASR's words were wrong or missing in both of its clips.
+- **Bark Small: what is left is the precision.** CrispASR runs an 8-bit model in 0.39 GB. We ran the full-precision checkpoint in 3.3 GB and, since later on 2027-01-01, its 16-bit floats in 2.2 GB, which choose the same codes in all but 0.02% of the steps. With the words network in 16 bits and the sound network in 8 ours takes
+  2.65 to 2.68 against its 2.77, but fewer of 32 clips had every word right (26, full precision 30), so this is not the default. CrispASR's words were wrong or missing in both of its clips.
 - **Chatterbox Turbo, started from the project folder.** Then `ChatterboxOnnxDecoder` finds `examples/Chatterbox-turbo-cpp/models/conditional_decoder.onnx` and ONNX Runtime does the decoding: 1.16 to 1.38 s per second of speech, but
   7 s of loading, 11.2 to 12.7 s in all. From any other folder our own code runs: 0.6 s of loading, 5.9 to 6.6 s in all (CrispASR 8.0 to 9.9 s). The table has our own code.
 - **Orpheus, choice of device (done, 2027-01-01).** On this computer the processor is about 12% faster than the integrated graphics, which we used to choose by default. Now the processor is the default when the graphics chip shares its memory; `auto` and `--backend cpu` give the same file.
@@ -109,8 +110,36 @@ Not measured yet: Phonon 31M, Qwen3-TTS, Parler, Kyutai, CosyVoice 2, Dia, F5-TT
     word for word before and after; naturalness 4.32 before and 4.25 after, with seeds from 4.11 to 4.43. Three copied clips were right as well.
   - *Tried and not kept:* the thread pool kept awake (290 to 296 ms, slower here); other block sizes in the kernel; the input rows woven together (slower).
 - **VibeVoice** had change (2) to make too: its second pass is only asked for its state and scored 152,000 words each time. 1.5B 2.38 to 2.47 to **1.93 to 2.07**, 7B 6.81 to **5.89**, the files the same byte for byte.
+- <a id="musicgen"></a>**MusicGen and AudioGen.** 3 s of sound, processor, old and new in turn, seed 42, seconds of work per second of sound:
+
+    | | MusicGen Small | Highest memory | AudioGen Medium | Highest memory |
+    |---|---|---|---|---|
+    | Before | 1.71 and 1.72 | 2.5 GB | 5.23 and 5.30 | 7.7 GB |
+    | 16 bits (`STINGRAY_AUDIOCRAFT_Q8=16`) | 1.43 and 1.52 | 2.3 GB | 4.51 and 4.53 | 7.2 to 7.4 GB |
+    | 8 bits (default now) | **1.22 and 1.29** | 1.8 GB | **2.82 and 2.89** | 5.5 GB |
+  - *What we changed:* (1) the network's matrices are the shared ones (`DenseMatrix`), which may be 8 bits; both models have one generator, where each had its own copy; (2) a step keeps the thread pool awake and its buffers; (3) the codec's ELU is calculated eight values at a time, in all codecs that use it.
+  - *A step is as fast as the memory:* AudioGen reads 3.7 GB for each in 16 bits and takes 84 ms, 2.0 GB in 8 bits and takes 50. Text and sound together take 0.2 to 0.4 s of a clip.
+  - *Is it as good?* In 16 bits the scores are the same bit for bit as before (AudioGen's file holds 16 bits). In 8 bits, on the same codes, MusicGen draws another one in 1.36% of the choices and AudioGen in 0.38%. 24 clips of 4 s each (eight prompts, three seeds), scored
+    by CLAP (`laion/clap-htsat-unfused`) for how well they fit their prompt: MusicGen 0.441 in 16 bits and 0.444 in 8, AudioGen 0.353 and 0.364, with a spread between clips of 0.14 to 0.15. The prompt that fits best of the eight is the clip's own in 16 and 17 of 24 for music, in 20 and 23 of 24 for sounds.
+    The decoder's golden tests against the reference pass in both (cosine 1.000000000 in 16 bits; 0.99987 and 0.999998 in 8).
+- <a id="exact-inputs"></a>**8 bits: most of the error came from the inputs (2027-01-01).** A matrix of 8 bits met its input rounded to 8 bits too, as in audio.cpp and llama.cpp. Kept as floats (`SimdKernels.MatMulFloatInputs`) the input costs no time, because a step waits for the weights to arrive from memory, and the result is much closer
+  to full precision. It holds for every voice with 8-bit matrices in `DenseMatrix`. The same codes, read by both:
+
+    | | Chance of another code a step: inputs rounded | Inputs as floats |
+    |---|---|---|
+    | MusicGen | 5.33% | 1.36% |
+    | AudioGen | not measured | 0.38% |
+    | Bark, words | 0.81% | 0.44% |
+    | Bark, sound codes | 1.16% | 0.69% |
+    | Kyutai, language network (first choices that change, of 1,344) | 22 | 17 |
+    | Kyutai, small network (the same) | 188 | 69 |
+
+  - *XTTS-v2* (8 bits by default) now has 32 of 32 clips read back word for word, before 31; naturalness 4.04 as before. *MOSS Nano* takes as long as before, 0.16 to 0.17.
+  - *16-bit floats (F16) instead of bfloat16:* the same size, 0.02% chance of another code in Bark where bfloat16 has 0.2%. So `16` in the switches of Bark and XTTS-v2 means F16 now.
 - **Tried for all voices: one thread to a core.** Windows puts eight new, busy threads on fewer than eight cores (a loop of plain products: 37 to 40 billion a second, 61 to 66 when each thread is tied to a core). In our own pool the threads have spread out by themselves: tied to their cores, MOSS Nano took 0.58 to 0.61 s instead
   of 0.61 to 0.64, Chatterbox Turbo and XTTS-v2 the same, SmolLM2 wrote 3% faster. A tied thread has to wait when another program wants its core, so this was not kept. Large products (22 to 1500 rows) with 8 threads on 8 cores take as long as with 16 anywhere.
+- **On a busy computer (2027-01-01).** AudioGen, 3 s, 16 bits, beside another voice writing with 8 threads: threads kept awake 6.3 and 6.8, without (`STINGRAY_CPU_POOL=off`) 8.1 and 11.9; at low priority 7.6 and 8.0 against 7.7 and 9.1. Alone it takes 4.5.
+  - [ ] Later, an idea that is not measured: in `SpinParkWorkerPool` every job waits until all threads have reported in, also those that had no work. Waiting only for the blocks would not let a thread that Windows has put aside hold up the rest. Beside two other heavy jobs, 5 s of AudioGen took 92 and 134 s in 8 bits, where about 14 is normal.
 
 ## How it was measured
 

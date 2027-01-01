@@ -1107,7 +1107,7 @@ public static unsafe class SimdKernels
     private const int FusedFloatInputs = 4;
 
     /// <summary>A few tokens through weights whose <see cref="MatVec"/> rounds the input to int8, with the input kept in F32. Each weight row is unpacked once.</summary>
-    private static void MatMulFloatInputs(float* output, byte* weights, float* input, int batchSize, int rows, int cols, DType dtype)
+    public static void MatMulFloatInputs(float* output, byte* weights, float* input, int batchSize, int rows, int cols, DType dtype)
     {
         int bytesPerRow = (int)DTypeInfo.ByteSize(cols, dtype);
         bool fused = dtype == DType.Q8_0 && batchSize <= FusedFloatInputs && cols % 32 == 0;
@@ -1115,7 +1115,10 @@ public static unsafe class SimdKernels
         {
             if (fused)
             {
-                for (int t = 0; t < batchSize; t++) output[(long)t * rows + r] = DotQ8_0(weights + (long)r * bytesPerRow, input + (long)t * cols, cols);
+                byte* q = weights + (long)r * bytesPerRow;
+                int t = 0;
+                for (; t + 1 < batchSize; t += 2) DotQ8_0_2In(q, input + (long)t * cols, input + (long)(t + 1) * cols, cols, out output[(long)t * rows + r], out output[(long)(t + 1) * rows + r]);
+                if (t < batchSize) output[(long)t * rows + r] = DotQ8_0(q, input + (long)t * cols, cols);
                 return;
             }
             float[] rented = System.Buffers.ArrayPool<float>.Shared.Rent(cols);
@@ -7785,6 +7788,39 @@ public static unsafe class SimdKernels
             acc3 = Fma.MultiplyAdd(Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 24)), scale), Avx.LoadVector256(inp + 24), acc3);
         }
         return HSum256(Avx.Add(Avx.Add(acc0, acc1), Avx.Add(acc2, acc3)));
+    }
+
+    /// <summary><see cref="DotQ8_0"/> of one row with two inputs, to the same bits: the weights are turned into floats once for both.</summary>
+    internal static void DotQ8_0_2In(byte* row, float* input0, float* input1, int cols, out float sum0, out float sum1)
+    {
+        if (!Fma.IsSupported)
+        {
+            sum0 = DotQ8_0(row, input0, cols);
+            sum1 = DotQ8_0(row, input1, cols);
+            return;
+        }
+        Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default, b0 = default, b1 = default, b2 = default, b3 = default;
+        for (int b = 0; b < cols / 32; b++)
+        {
+            byte* block = row + b * 34;
+            var scale = Vector256.Create(HalfConv.ToFloat(block));
+            sbyte* qs = (sbyte*)(block + 2);
+            float* x = input0 + b * 32, y = input1 + b * 32;
+            Vector256<float> w = Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs)), scale);
+            a0 = Fma.MultiplyAdd(w, Avx.LoadVector256(x), a0);
+            b0 = Fma.MultiplyAdd(w, Avx.LoadVector256(y), b0);
+            w = Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 8)), scale);
+            a1 = Fma.MultiplyAdd(w, Avx.LoadVector256(x + 8), a1);
+            b1 = Fma.MultiplyAdd(w, Avx.LoadVector256(y + 8), b1);
+            w = Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 16)), scale);
+            a2 = Fma.MultiplyAdd(w, Avx.LoadVector256(x + 16), a2);
+            b2 = Fma.MultiplyAdd(w, Avx.LoadVector256(y + 16), b2);
+            w = Avx.Multiply(Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(qs + 24)), scale);
+            a3 = Fma.MultiplyAdd(w, Avx.LoadVector256(x + 24), a3);
+            b3 = Fma.MultiplyAdd(w, Avx.LoadVector256(y + 24), b3);
+        }
+        sum0 = HSum256(Avx.Add(Avx.Add(a0, a1), Avx.Add(a2, a3)));
+        sum1 = HSum256(Avx.Add(Avx.Add(b0, b1), Avx.Add(b2, b3)));
     }
 
     private static float DotQ8_0_Scalar(byte* row, float* input, int cols, int numBlocks)

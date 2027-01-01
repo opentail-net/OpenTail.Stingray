@@ -25,17 +25,15 @@ public static class OmniVoiceSemanticBridge
 
     private static float[] ResidualUnit(float[] x, int dim, int frames, float[] conv1Weight, float[] conv2Weight, int dilation)
     {
-        var h = new float[x.Length];
-        for (int i = 0; i < x.Length; i++) h[i] = Elu(x[i]);
+        float[] h = [.. x];
+        DenseKernels.EluInPlace(h);
         h = Conv1dSamePad(h, dim, frames, conv1Weight, bias: null, outCh: dim, kernel: OmniVoiceSemanticBridgeWeights.UnitKernelSize, dilation: dilation);
-        for (int i = 0; i < h.Length; i++) h[i] = Elu(h[i]);
+        DenseKernels.EluInPlace(h);
         h = Conv1dSamePad(h, dim, frames, conv2Weight, bias: null, outCh: dim, kernel: 1, dilation: 1);
         var output = new float[x.Length];
         for (int i = 0; i < x.Length; i++) output[i] = x[i] + h[i];
         return output;
     }
-
-    private static float Elu(float x) => x > 0f ? x : MathF.Exp(x) - 1f;
 
     /// <summary>Real "same"-padding (stride 1) dilated Conv1d over a [C][T] channel-major tensor.
     /// Weight real PyTorch layout [outCh, inCh, kernel].</summary>

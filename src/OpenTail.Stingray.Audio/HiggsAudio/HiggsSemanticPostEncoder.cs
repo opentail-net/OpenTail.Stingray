@@ -101,21 +101,13 @@ public static class HiggsSemanticPostEncoder
         return output;
     }
 
-    private static float[][] EluRows(float[][] x)
-    {
-        var output = new float[x.Length][];
-        for (int i = 0; i < x.Length; i++)
+    private static float[][] EluRows(float[][] x) =>
+        [.. x.Select(row =>
         {
-            var row = new float[x[i].Length];
-            for (int d = 0; d < row.Length; d++)
-            {
-                float v = x[i][d];
-                row[d] = v > 0f ? v : MathF.Exp(v) - 1f;
-            }
-            output[i] = row;
-        }
-        return output;
-    }
+            float[] output = [.. row];
+            DenseKernels.EluInPlace(output);
+            return output;
+        })];
 
     /// <summary>Real standard (symmetric-padded, non-causal) Conv1d over channels-last frame-major
     /// input, `[in=768,out=768,kernel]` weight, `pad=(kernel-1)/2`.</summary>

@@ -13,8 +13,8 @@ public enum DensePrecision
     Float32,
     /// <summary>2 bytes per value, used only when that loses nothing (a checkpoint stored as bfloat16); otherwise float32.</summary>
     NativeBf16,
-    /// <summary>2 bytes per value, rounded to bfloat16's 8 significant bits; the inputs are not rounded.</summary>
-    Bf16,
+    /// <summary>2 bytes per value, rounded to 11 significant bits; the inputs are not rounded. Float32 where <see cref="F16CNative"/> is not available.</summary>
+    F16,
     /// <summary>About 1 byte per value, with rounding error.</summary>
     Q8,
     /// <summary>About half a byte per value; only for a matrix that its file has in this form (<see cref="DenseMatrix.FromFile"/>).</summary>
@@ -60,7 +60,7 @@ public sealed class DenseMatrix
         return precision switch
         {
             DensePrecision.Q8 when inDim % 32 == 0 => new DenseMatrix(outDim, inDim, precision, null, Q8_0WeightQuantizer.Quantize(data, outDim, inDim), DType.Q8_0),
-            DensePrecision.Bf16 => new DenseMatrix(outDim, inDim, precision, null, ToBf16(data), DType.BFloat16),
+            DensePrecision.F16 when F16CNative.IsAvailable => new DenseMatrix(outDim, inDim, precision, null, ToF16(data), DType.Float16),
             DensePrecision.NativeBf16 when Array.TrueForAll(data, value => (BitConverter.SingleToUInt32Bits(value) & 0xFFFF) == 0) => new DenseMatrix(outDim, inDim, precision, null, ToBf16(data), DType.BFloat16),
             DensePrecision.Q4K => throw new NotSupportedException("A DenseMatrix takes Q4_K from a file only."),
             _ => new DenseMatrix(outDim, inDim, DensePrecision.Float32, data),
@@ -80,11 +80,18 @@ public sealed class DenseMatrix
         return bytes;
     }
 
-    /// <summary>The precision that a voice's environment switch asks for: <c>1</c> is Q8, <c>16</c> is bfloat16 and <c>0</c> is float32; unset or anything else is <paramref name="otherwise"/>.</summary>
+    private static byte[] ToF16(float[] data)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(data.Length * 2);
+        TensorPrimitives.ConvertToHalf(data, MemoryMarshal.Cast<byte, Half>(bytes.AsSpan()));
+        return bytes;
+    }
+
+    /// <summary>The precision that a voice's environment switch asks for: <c>1</c> is Q8, <c>16</c> is 16-bit floats and <c>0</c> is float32; unset or anything else is <paramref name="otherwise"/>.</summary>
     public static DensePrecision PrecisionFrom(string environmentVariable, DensePrecision otherwise) => Environment.GetEnvironmentVariable(environmentVariable) switch
     {
         "1" => DensePrecision.Q8,
-        "16" => DensePrecision.Bf16,
+        "16" => DensePrecision.F16,
         "0" => DensePrecision.Float32,
         _ => otherwise,
     };
@@ -203,8 +210,24 @@ public sealed class DenseMatrix
         fixed (float* xp = x, yp = y)
         {
             byte* weights = wp + first * DTypeInfo.ByteSize(InDim, _type);
-            if (rows >= (_type == DType.BFloat16 ? 2 : ManyRows) && PackedSgemmF32.CanGemmStreaming(_type, InDim)) PackedSgemmF32.GemmQuant(yp, xp, weights, _type, rows, count, InDim);
+            int many = _type switch { DType.BFloat16 => 2, DType.Float16 => 8, _ => ManyRows };
+            if (rows >= many && PackedSgemmF32.CanGemmStreaming(_type, InDim)) PackedSgemmF32.GemmQuant(yp, xp, weights, _type, rows, count, InDim);
+            else if (_type == DType.Float16) ApplyF16(xp, yp, (ushort*)weights, rows, count);
+            else if (_type == DType.Q8_0) SimdKernels.MatMulFloatInputs(yp, weights, xp, rows, count, InDim, _type);
             else MultiTokenMatVec.MatVec(yp, weights, xp, rows, count, InDim, _type);
         }
+    }
+
+    // Every weight row meets all input rows while it is in the cache.
+    private unsafe void ApplyF16(float* x, float* y, ushort* weights, int rows, int count)
+    {
+        const int Block = 32;
+        int inDim = InDim;
+        Parallel.For(0, (count + Block - 1) / Block, b =>
+        {
+            int to = Math.Min(count, (b + 1) * Block);
+            for (int o = b * Block; o < to; o++)
+                for (int r = 0; r < rows; r++) y[(long)r * count + o] = F16CNative.Dot(x + (long)r * inDim, weights + (long)o * inDim, inDim);
+        });
     }
 }

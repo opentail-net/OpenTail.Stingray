@@ -30,12 +30,13 @@ public sealed class VoxCpm2ResidualLmRealWeightsTests : HeavyTestBase
             Assert.All(hidden, v => Assert.True(float.IsFinite(v)));
         }
 
-        // Rows read together give the last one's state, as one after another.
+        // Rows read together give the last one's state, as one after another, to float rounding: more than four go through another sum.
         float[][] rows = [.. Enumerable.Range(0, 5).Select(_ => RandEmbedding())];
         lm.Reset();
         float[] last = [];
         foreach (float[] row in rows) last = lm.Step(row);
         lm.Reset();
-        Assert.Equal(last, lm.Run([.. rows.SelectMany(row => row)], rows.Length));
+        float[] together = lm.Run([.. rows.SelectMany(row => row)], rows.Length);
+        for (int i = 0; i < last.Length; i++) Assert.Equal(last[i], together[i], tolerance: 2e-5f);
     }
 }

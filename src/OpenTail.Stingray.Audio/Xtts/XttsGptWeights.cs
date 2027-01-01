@@ -25,7 +25,7 @@ namespace OpenTail.Stingray.Audio.Xtts;
 /// </summary>
 public sealed class XttsGptWeights
 {
-    /// <summary>Environment switch for the precision of the layers' matrices: <c>16</c> means bfloat16, <c>0</c> float32, as the checkpoint has them; unset or any other value means Q8_0.</summary>
+    /// <summary>Environment switch for the precision of the layers' matrices: <c>16</c> means 16-bit floats, <c>0</c> float32, as the checkpoint has them; unset or any other value means Q8_0.</summary>
     public const string PrecisionEnvironmentVariable = "STINGRAY_TTS_XTTS_Q8";
 
     public const int ModelDim = 1024;

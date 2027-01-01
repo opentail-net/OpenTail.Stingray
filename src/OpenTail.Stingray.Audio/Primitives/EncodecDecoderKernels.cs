@@ -232,9 +232,8 @@ public static class EncodecDecoderKernels
 
     private static float[] Elu(float[] x)
     {
-        var output = new float[x.Length];
-        for (int i = 0; i < x.Length; i++)
-            output[i] = x[i] > 0f ? x[i] : MathF.Exp(x[i]) - 1f;
+        float[] output = [.. x];
+        DenseKernels.EluInPlace(output);
         return output;
     }
 }

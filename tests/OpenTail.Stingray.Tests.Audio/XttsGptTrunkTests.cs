@@ -25,7 +25,7 @@ public sealed class XttsGptTrunkTests : HeavyTestBase
 
     [Theory]
     [InlineData(DensePrecision.Float32, 1e-4)]
-    [InlineData(DensePrecision.Bf16, 1e-2)]
+    [InlineData(DensePrecision.F16, 1e-2)]
     [InlineData(DensePrecision.Q8, 5e-2)]
     public void Forward_RealWeights_MatchesGoldenOracle(DensePrecision precision, double tolerance)
     {

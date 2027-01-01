@@ -1,4 +1,5 @@
 using OpenTail.Stingray.Audio.MusicGen;
+using OpenTail.Stingray.Audio.Primitives;
 
 namespace OpenTail.Stingray.Tests.Audio;
 
@@ -21,8 +22,10 @@ public sealed class MusicGenDecoderGoldenParityTests : HeavyTestBase
     private static string? FindRepoFile(string relativePath) => OpenTail.Stingray.Tests.Audio.AudioTestPaths.FindRepoOrModel(relativePath);
 
 
-    [Fact]
-    public void Forward_RealWeights_MatchesGoldenOutput()
+    [Theory]
+    [InlineData(DensePrecision.F16, 0.9999999)]
+    [InlineData(DensePrecision.Q8, 0.9998)]
+    public void Forward_RealWeights_MatchesGoldenOutput(DensePrecision precision, double least)
     {
         string? modelPath = FindRepoFile("models/musicgen-small/musicgen-small.safetensors");
         Assert.SkipUnless(modelPath != null, "models/musicgen-small/musicgen-small.safetensors not found");
@@ -50,7 +53,7 @@ public sealed class MusicGenDecoderGoldenParityTests : HeavyTestBase
         Assert.Equal(MusicGenConfig.CodebookSize, goldenVocab);
 
         using var loader = SafetensorsLoader.Open(modelPath!);
-        var weights = new MusicGenTransformerWeights(loader);
+        var weights = new MusicGenTransformerWeights(loader, precision);
 
         // Fake "encoder" hidden matching the oracle's deterministic 5-position, all-0.05 T5
         // stand-in -- PrepareCrossAttention runs it through the real enc_to_dec_proj internally.
@@ -85,6 +88,7 @@ public sealed class MusicGenDecoderGoldenParityTests : HeavyTestBase
             }
         }
         double cosine = dot / (Math.Sqrt(normA) * Math.Sqrt(normB));
-        Assert.True(cosine > 0.999, $"cosine similarity {cosine} too low vs golden MusicGen decoder output");
+        Console.WriteLine($"MusicGen decoder in {precision}: cosine {cosine:F9}");
+        Assert.True(cosine > least, $"cosine similarity {cosine} too low vs golden MusicGen decoder output");
     }
 }

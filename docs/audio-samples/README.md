@@ -28,7 +28,7 @@ Note: the original Stable Audio 3 Small sample above uses the pre-trained `-base
 | **AudioGen Medium** | "heavy rain falling on a metal roof" (seed 42) | 5s, 16kHz | [sfx-audiogen-medium-rain-on-metal-roof.wav](sfx-audiogen-medium-rain-on-metal-roof.wav) |
 | **AudioGen Medium** | "a dog barking twice" (seed 7) | 5s, 16kHz | [sfx-audiogen-medium-dog-barking-twice.wav](sfx-audiogen-medium-dog-barking-twice.wav) |
 
-(AudioGen and MusicGen run together in 98s and 20s respectively.)
+(MusicGen and AudioGen were made anew on 2027-01-01 with their decoders in 8 bits: about 1.3 s and 2.9 s of work per second of sound on a quiet computer, [measured](../4-performance/audio/2027-01-01-voices-ours-and-cpp.md#musicgen).)
 
 ## Speech (text to speech)
 

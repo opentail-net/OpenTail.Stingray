@@ -43,12 +43,13 @@ public sealed class KyutaiPrecisionTests
     }
 
     /// <summary>
-    /// One float32 generation is recorded, then the default precision reads the same inputs (teacher forced): the text logits of
+    /// One float32 generation is recorded, then other precisions read the same inputs (teacher forced): the text logits of
     /// every step and the 32 depformer logits of every audio frame. No argmax may flip where float32's margin is
-    /// <see cref="NearTie"/> or more. The Q8 combinations are measured and printed; they miss that bound, so Q8 is opt-in.
+    /// <see cref="NearTie"/> or more, neither with the checkpoint's own bfloat16 nor with the LM in Q8. The depformer in Q8 is measured
+    /// and printed on request; it misses that bound, so it is opt-in.
     /// </summary>
     [Fact]
-    public void TeacherForced_DefaultPrecision_FlipsNoArgmaxOutsideNearTies()
+    public void TeacherForced_Bf16AndTheLmInQ8_FlipNoArgmaxOutsideNearTies()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_RUN_KYUTAI_E2E") == "1",
             "set STINGRAY_RUN_KYUTAI_E2E=1 to run the Kyutai precision comparison (slow on the CPU).");
@@ -84,12 +85,10 @@ public sealed class KyutaiPrecisionTests
         }
 
         var native = Against(DensePrecision.NativeBf16, DensePrecision.NativeBf16);
-        if (Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_MEASURE_Q8") == "1")
-        {
-            Against(DensePrecision.Q8, DensePrecision.NativeBf16);
-            Against(DensePrecision.NativeBf16, DensePrecision.Q8);
-        }
+        var mixed = Against(DensePrecision.Q8, DensePrecision.NativeBf16);
+        if (Environment.GetEnvironmentVariable("STINGRAY_KYUTAI_MEASURE_Q8") == "1") Against(DensePrecision.NativeBf16, DensePrecision.Q8);
         Assert.True(native.Text.WorstFlipMargin < NearTie && native.Audio.WorstFlipMargin < NearTie, native.ToString());
+        Assert.True(mixed.Text.WorstFlipMargin < NearTie && mixed.Audio.WorstFlipMargin < NearTie, mixed.ToString());
     }
 
     private static (List<float[]> Text, List<float[]> Audio) Replay(KyutaiLm lm, KyutaiDepformer dep,
@@ -112,12 +111,14 @@ public sealed class KyutaiPrecisionTests
         return (text, audio);
     }
 
-    private sealed record Result(int Rows, int Flips, float WorstFlipMargin, float MaxAbsDiff);
+    /// <param name="AnotherChoice">How likely the other network is to draw something else at the same step, at the engine's temperature of 0.6 (total variation, the mean over the rows).</param>
+    private sealed record Result(int Rows, int Flips, float WorstFlipMargin, float MaxAbsDiff, double AnotherChoice);
 
     private static Result Compare(List<float[]> reference, List<float[]> other)
     {
         int flips = 0;
         float worst = 0f, maxDiff = 0f;
+        double another = 0;
         for (int r = 0; r < reference.Count; r++)
         {
             float[] a = reference[r], b = other[r];
@@ -129,10 +130,20 @@ public sealed class KyutaiPrecisionTests
                 if (i != best) second = Math.Max(second, a[i]);
                 maxDiff = Math.Max(maxDiff, Math.Abs(a[i] - b[i]));
             }
+            double[] p = Chances(a), q = Chances(b);
+            for (int i = 0; i < p.Length; i++) another += Math.Abs(p[i] - q[i]) / 2;
             if (best == bestB) continue;
             flips++;
             worst = Math.Max(worst, a[best] - second);
         }
-        return new Result(reference.Count, flips, worst, maxDiff);
+        return new Result(reference.Count, flips, worst, maxDiff, another / reference.Count);
+    }
+
+    private static double[] Chances(float[] logits)
+    {
+        float max = logits.Max();
+        double[] e = [.. logits.Select(v => Math.Exp((v - max) / 0.6))];
+        double sum = e.Sum();
+        return [.. e.Select(v => v / sum)];
     }
 }

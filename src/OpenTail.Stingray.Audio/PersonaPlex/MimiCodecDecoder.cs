@@ -414,16 +414,6 @@ public static class MimiCodecDecoder
         return output;
     }
 
-    internal static void Elu(float[][] channelMajor)
-    {
-        Parallel.For(0, channelMajor.Length, c =>
-        {
-            var row = channelMajor[c];
-            for (int t = 0; t < row.Length; t++)
-            {
-                float v = row[t];
-                row[t] = v > 0f ? v : MathF.Exp(v) - 1f;
-            }
-        });
-    }
+    internal static void Elu(float[][] channelMajor) =>
+        Parallel.For(0, channelMajor.Length, c => DenseKernels.EluInPlace(channelMajor[c].AsSpan()));
 }

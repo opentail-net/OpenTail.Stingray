@@ -16,109 +16,57 @@ namespace OpenTail.Stingray.Audio.MusicGen;
 /// </summary>
 public sealed class MusicGenTransformerWeights
 {
-    public float[][] EmbedTokens { get; } = new float[MusicGenConfig.NumCodebooks][]; // [codebook][2049 * hidden]
-    public float[] EmbedPositions { get; } // [MaxPositionEmbeddings, hidden] -- real learned/precomputed sinusoidal buffer, loaded verbatim
-    public MusicGenDecoderLayerWeights[] Layers { get; } = new MusicGenDecoderLayerWeights[MusicGenConfig.DecoderNumLayers];
-    public float[] FinalLayerNormWeight { get; }
-    public float[] FinalLayerNormBias { get; }
-    public CfmLinearWeight[] LmHeads { get; } = new CfmLinearWeight[MusicGenConfig.NumCodebooks]; // [codebook]: hidden -> CodebookSize (2048, no pad row)
+    /// <summary>The network, in the form it shares with AudioGen.</summary>
+    internal AudiocraftLmModel Lm { get; }
 
-    /// <summary>Real `MusicgenForConditionalGeneration.enc_to_dec_proj`: projects the T5 text encoder's 768-dim output up to the decoder's 1024-dim hidden size BEFORE cross-attention ever sees it. Easy to miss since it lives outside both `decoder.*` and `text_encoder.*` (top-level `enc_to_dec_proj.{weight,bias}`) -- found via a real array-length crash when cross-attention K/V projection was first wired to consume raw 768-dim T5 output.</summary>
-    /// <summary>This model as the shared audiocraft LM decoder (built on first use).</summary>
-    internal AudiocraftLmModel Lm => _lm ??= new AudiocraftLmModel
+    /// <param name="precision">How the matrices are stored; null is <see cref="AudiocraftLmModel.Precision"/>.</param>
+    public MusicGenTransformerWeights(SafetensorsLoader loader, DensePrecision? precision = null)
     {
-        Hidden = MusicGenConfig.DecoderHiddenSize,
-        NumHeads = MusicGenConfig.DecoderNumHeads,
-        HeadDim = MusicGenConfig.DecoderHeadDim,
-        FfnDim = MusicGenConfig.DecoderFfnDim,
-        TextDim = MusicGenConfig.TextDModel,
-        CodebookSize = MusicGenConfig.CodebookSize,
-        Layers = [.. Layers.Select(l => new AudiocraftLmLayer
+        DensePrecision stored = precision ?? AudiocraftLmModel.Precision;
+        const int hidden = MusicGenConfig.DecoderHiddenSize, inner = MusicGenConfig.DecoderFfnDim;
+        const string decoder = "decoder.model.decoder.";
+        DenseMatrix Matrix(string name, int outDim, int inDim) => DenseMatrix.Create(loader.ReadF32(name + ".weight"), outDim, inDim, stored);
+
+        float[] positions = loader.ReadF32(decoder + "embed_positions.weights"); // the checkpoint's own sinusoids
+        Lm = new AudiocraftLmModel
         {
-            SelfQ = l.SelfAttnQWeight, SelfK = l.SelfAttnKWeight, SelfV = l.SelfAttnVWeight, SelfO = l.SelfAttnOWeight,
-            SelfNormWeight = l.SelfAttnLayerNormWeight, SelfNormBias = l.SelfAttnLayerNormBias,
-            CrossQ = l.CrossAttnQWeight, CrossK = l.CrossAttnKWeight, CrossV = l.CrossAttnVWeight, CrossO = l.CrossAttnOWeight,
-            CrossNormWeight = l.CrossAttnLayerNormWeight, CrossNormBias = l.CrossAttnLayerNormBias,
-            Fc1 = l.Fc1Weight, Fc2 = l.Fc2Weight, FfnNormWeight = l.FinalLayerNormWeight, FfnNormBias = l.FinalLayerNormBias,
-        })],
-        EmbedTokens = EmbedTokens,
-        OutNormWeight = FinalLayerNormWeight,
-        OutNormBias = FinalLayerNormBias,
-        LmHeads = LmHeads,
-        TextProj = EncToDecProjWeight,
-        TextProjBias = EncToDecProjBias,
-        AddPosition = (x, pos) =>
-        {
-            int hidden = MusicGenConfig.DecoderHiddenSize;
-            for (int d = 0; d < hidden; d++) x[d] += EmbedPositions[pos * hidden + d];
-        },
-    };
-    private AudiocraftLmModel? _lm;
-
-    public CfmLinearWeight EncToDecProjWeight { get; }
-    public float[] EncToDecProjBias { get; }
-
-    public MusicGenTransformerWeights(SafetensorsLoader loader)
-    {
-        EncToDecProjWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32("enc_to_dec_proj.weight"), outDim: MusicGenConfig.DecoderHiddenSize, inDim: MusicGenConfig.TextDModel);
-        EncToDecProjBias = loader.ReadF32("enc_to_dec_proj.bias");
-        for (int q = 0; q < MusicGenConfig.NumCodebooks; q++)
-            EmbedTokens[q] = loader.ReadF32($"decoder.model.decoder.embed_tokens.{q}.weight");
-
-        EmbedPositions = loader.ReadF32("decoder.model.decoder.embed_positions.weights");
-        FinalLayerNormWeight = loader.ReadF32("decoder.model.decoder.layer_norm.weight");
-        FinalLayerNormBias = loader.ReadF32("decoder.model.decoder.layer_norm.bias");
-
-        int hidden = MusicGenConfig.DecoderHiddenSize;
-        for (int q = 0; q < MusicGenConfig.NumCodebooks; q++)
-            LmHeads[q] = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"decoder.lm_heads.{q}.weight"), outDim: MusicGenConfig.CodebookSize, inDim: hidden);
-
-        for (int i = 0; i < MusicGenConfig.DecoderNumLayers; i++)
-        {
-            string p = $"decoder.model.decoder.layers.{i}";
-            Layers[i] = new MusicGenDecoderLayerWeights
+            Hidden = hidden,
+            NumHeads = MusicGenConfig.DecoderNumHeads,
+            HeadDim = MusicGenConfig.DecoderHeadDim,
+            FfnDim = inner,
+            TextDim = MusicGenConfig.TextDModel,
+            CodebookSize = MusicGenConfig.CodebookSize,
+            Layers = [.. Enumerable.Range(0, MusicGenConfig.DecoderNumLayers).Select(i =>
             {
-                SelfAttnQWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.self_attn.q_proj.weight"), outDim: hidden, inDim: hidden),
-                SelfAttnKWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.self_attn.k_proj.weight"), outDim: hidden, inDim: hidden),
-                SelfAttnVWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.self_attn.v_proj.weight"), outDim: hidden, inDim: hidden),
-                SelfAttnOWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.self_attn.out_proj.weight"), outDim: hidden, inDim: hidden),
-                SelfAttnLayerNormWeight = loader.ReadF32($"{p}.self_attn_layer_norm.weight"),
-                SelfAttnLayerNormBias = loader.ReadF32($"{p}.self_attn_layer_norm.bias"),
-
-                CrossAttnQWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.encoder_attn.q_proj.weight"), outDim: hidden, inDim: hidden),
-                CrossAttnKWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.encoder_attn.k_proj.weight"), outDim: hidden, inDim: hidden),
-                CrossAttnVWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.encoder_attn.v_proj.weight"), outDim: hidden, inDim: hidden),
-                CrossAttnOWeight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.encoder_attn.out_proj.weight"), outDim: hidden, inDim: hidden),
-                CrossAttnLayerNormWeight = loader.ReadF32($"{p}.encoder_attn_layer_norm.weight"),
-                CrossAttnLayerNormBias = loader.ReadF32($"{p}.encoder_attn_layer_norm.bias"),
-
-                Fc1Weight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.fc1.weight"), outDim: MusicGenConfig.DecoderFfnDim, inDim: hidden),
-                Fc2Weight = CfmLinearWeight.FromF32WithF16Conversion(loader.ReadF32($"{p}.fc2.weight"), outDim: hidden, inDim: MusicGenConfig.DecoderFfnDim),
-                FinalLayerNormWeight = loader.ReadF32($"{p}.final_layer_norm.weight"),
-                FinalLayerNormBias = loader.ReadF32($"{p}.final_layer_norm.bias"),
-            };
-        }
+                string p = $"{decoder}layers.{i}.";
+                return new AudiocraftLmLayer
+                {
+                    SelfQ = Matrix(p + "self_attn.q_proj", hidden, hidden),
+                    SelfK = Matrix(p + "self_attn.k_proj", hidden, hidden),
+                    SelfV = Matrix(p + "self_attn.v_proj", hidden, hidden),
+                    SelfO = Matrix(p + "self_attn.out_proj", hidden, hidden),
+                    SelfNormWeight = loader.ReadF32(p + "self_attn_layer_norm.weight"),
+                    SelfNormBias = loader.ReadF32(p + "self_attn_layer_norm.bias"),
+                    CrossQ = Matrix(p + "encoder_attn.q_proj", hidden, hidden),
+                    CrossK = Matrix(p + "encoder_attn.k_proj", hidden, hidden),
+                    CrossV = Matrix(p + "encoder_attn.v_proj", hidden, hidden),
+                    CrossO = Matrix(p + "encoder_attn.out_proj", hidden, hidden),
+                    CrossNormWeight = loader.ReadF32(p + "encoder_attn_layer_norm.weight"),
+                    CrossNormBias = loader.ReadF32(p + "encoder_attn_layer_norm.bias"),
+                    Fc1 = Matrix(p + "fc1", inner, hidden),
+                    Fc2 = Matrix(p + "fc2", hidden, inner),
+                    FfnNormWeight = loader.ReadF32(p + "final_layer_norm.weight"),
+                    FfnNormBias = loader.ReadF32(p + "final_layer_norm.bias"),
+                };
+            })],
+            EmbedTokens = [.. Enumerable.Range(0, MusicGenConfig.NumCodebooks).Select(q => loader.ReadF32($"{decoder}embed_tokens.{q}.weight"))],
+            OutNormWeight = loader.ReadF32(decoder + "layer_norm.weight"),
+            OutNormBias = loader.ReadF32(decoder + "layer_norm.bias"),
+            LmHeads = [.. Enumerable.Range(0, MusicGenConfig.NumCodebooks).Select(q => Matrix($"decoder.lm_heads.{q}", MusicGenConfig.CodebookSize, hidden))],
+            // T5's states are narrower than the decoder: they are brought to its width before any cross-attention.
+            TextProj = Matrix("enc_to_dec_proj", hidden, MusicGenConfig.TextDModel),
+            TextProjBias = loader.ReadF32("enc_to_dec_proj.bias"),
+            AddPosition = (x, position) => TensorPrimitives.Add(x.AsSpan(0, hidden), positions.AsSpan(position * hidden, hidden), x),
+        };
     }
-}
-
-public sealed class MusicGenDecoderLayerWeights
-{
-    public required CfmLinearWeight SelfAttnQWeight { get; init; }
-    public required CfmLinearWeight SelfAttnKWeight { get; init; }
-    public required CfmLinearWeight SelfAttnVWeight { get; init; }
-    public required CfmLinearWeight SelfAttnOWeight { get; init; }
-    public required float[] SelfAttnLayerNormWeight { get; init; }
-    public required float[] SelfAttnLayerNormBias { get; init; }
-
-    public required CfmLinearWeight CrossAttnQWeight { get; init; }
-    public required CfmLinearWeight CrossAttnKWeight { get; init; }
-    public required CfmLinearWeight CrossAttnVWeight { get; init; }
-    public required CfmLinearWeight CrossAttnOWeight { get; init; }
-    public required float[] CrossAttnLayerNormWeight { get; init; }
-    public required float[] CrossAttnLayerNormBias { get; init; }
-
-    public required CfmLinearWeight Fc1Weight { get; init; }
-    public required CfmLinearWeight Fc2Weight { get; init; }
-    public required float[] FinalLayerNormWeight { get; init; }
-    public required float[] FinalLayerNormBias { get; init; }
 }

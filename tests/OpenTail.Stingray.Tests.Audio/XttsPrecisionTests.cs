@@ -18,7 +18,7 @@ public sealed class XttsPrecisionTests : HeavyTestBase
     ];
 
     [Theory]
-    [InlineData(DensePrecision.Bf16, 1e-4, 0.2)]
+    [InlineData(DensePrecision.F16, 1e-4, 0.2)]
     [InlineData(DensePrecision.Q8, 5e-4, 0.5)]
     public void ForcedCodes_AreAsLikelyAndSoundTheSame(DensePrecision precision, double mostDivergence, double mostDecibels)
     {
