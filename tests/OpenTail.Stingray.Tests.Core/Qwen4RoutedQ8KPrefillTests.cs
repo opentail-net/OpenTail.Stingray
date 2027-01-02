@@ -12,6 +12,20 @@ public sealed class Qwen4RoutedQ8KPrefillTests
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_Q8K_PROFILE") == "1",
             "Opt in to the 620-token routed expert profile.");
         Assert.True(Qwen4ExpForwardPass.Q4KQ8K, "Set STINGRAY_Q4E_Q4K_Q8K=1.");
+        RunRepresentativeProfile(groupedQ8K: true);
+    }
+
+    [Fact]
+    public void CheckpointDefaultRepresentativeRoutedProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_DEFAULT_PROFILE") == "1",
+            "Opt in to the 620-token routed expert profile.");
+        Assert.False(Qwen4ExpForwardPass.Q4KQ8K, "Use the default Q8_KS activation path.");
+        RunRepresentativeProfile(groupedQ8K: false);
+    }
+
+    private static void RunRepresentativeProfile(bool groupedQ8K)
+    {
         var before = Qwen4ExpForwardPass.RoutedProfileSnapshot();
         Assert.True(before.Enabled, "Set STINGRAY_Q4E_PROFILE=1.");
         Assert.True(Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_GROUPS") != "0");
@@ -28,7 +42,7 @@ public sealed class Qwen4RoutedQ8KPrefillTests
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode(text).Take(620).ToArray();
         Assert.Equal(620, tokens.Length);
         using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 640);
-        pass.MoeQ8KGroupsEnabled = true;
+        pass.MoeQ8KGroupsEnabled = groupedQ8K;
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var logits = pass.Prefill(tokens);
         timer.Stop();
@@ -38,7 +52,7 @@ public sealed class Qwen4RoutedQ8KPrefillTests
         double down = after.DownMs - before.DownMs;
         double experts = after.ExpertMs - before.ExpertMs;
         Assert.True(gateUp > 0 && down > 0 && experts > 0);
-        Console.WriteLine($"620-token grouped Q8_K prefill: total {timer.Elapsed.TotalMilliseconds:F1} ms, " +
+        Console.WriteLine($"620-token routed prefill groupedQ8K={groupedQ8K}: total {timer.Elapsed.TotalMilliseconds:F1} ms, " +
             $"expert stage {experts / tokens.Length:F3} ms/token, gate/up {gateUp / tokens.Length:F3}, down {down / tokens.Length:F3} ms/token.");
     }
 
