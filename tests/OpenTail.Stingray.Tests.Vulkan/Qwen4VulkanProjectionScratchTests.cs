@@ -98,6 +98,10 @@ public sealed class Qwen4VulkanProjectionScratchTests
                 input, shared, tokens, cols, hidden, cols));
             Assert.True(mixers.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,
                 routeWeights, input, routed, tokens, 2, cols, hidden));
+            // The shared/routed batch workspace is retained once, together with four routing buffers.
+            long batchElements = 16L * (cols + 2 * hidden + cols);
+            long routeElements = (long)tokens * 2 * cols + 16 + tokens * 2 + tokens * cols;
+            Assert.Equal((batchElements + routeElements) * sizeof(float), mixers.WorkspaceBytes);
             using var transient = new Qwen4VulkanMixers(gpu, 1024 * 1024, reuseRoutedUploads: true);
             float[] reused = new float[tokens * cols];
             Assert.True(transient.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, tokens, tokens * 2], pairOrder,

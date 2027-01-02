@@ -110,12 +110,31 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             $"routedGroups[1/2-4/5-16/17+]={_routedSingle}/{_routedTwoToFour}/{_routedFiveToSixteen}/{_routedOverTile} " +
             $"routedSingleRequestedWeightBytes={_routedSingleWeightBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
-            $"sharedProjectionScratchBytes={_scratch?.LogicalBytes ?? 0} " +
+            $"sharedProjectionScratchBytes={_scratch?.LogicalBytes ?? 0} mixerWorkspaceBytes={WorkspaceBytes} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
-            $"expertProjectionTokenRows={BatchProjectedTokenRows} (logical weights and shared projection scratch only; setup includes allocation and upload)");
+            $"expertProjectionTokenRows={BatchProjectedTokenRows} (workspace excludes private projection buffers, host arrays and driver overhead; setup includes allocation and upload)");
     }
     private readonly Qwen4VulkanProjectionScratch? _scratch = shareProjectionScratch ? new(gpu) : null;
     internal int ProjectionWorkspaceCount => _scratch?.WorkspaceCount ?? 0;
+
+    // Logical device bytes owned by the mixer, excluding weights and private projection buffers.
+    private static long WorkspaceTensorBytes(Tensor? tensor) =>
+        tensor is null ? 0 : checked(tensor.ElementCount * sizeof(float));
+
+    internal long WorkspaceBytes
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return (_scratch?.LogicalBytes ?? 0) + (_batch?.LogicalBytes ?? 0)
+                    + (_hasProjectionInput ? WorkspaceTensorBytes(_projectionInput) : 0)
+                    + (_hasProjectionOutput ? WorkspaceTensorBytes(_projectionOutput) : 0)
+                    + WorkspaceTensorBytes(_routePairs) + WorkspaceTensorBytes(_routeIds)
+                    + WorkspaceTensorBytes(_routeWeights) + WorkspaceTensorBytes(_routeOutput);
+            }
+        }
+    }
     private bool _disposed;
     private BatchWorkspace? _batch;
     private Tensor? _routePairs, _routeIds, _routeWeights, _routeOutput;
@@ -134,6 +153,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         public float[] HostInput { get; }
         public float[] HostOutput { get; }
         public const int Tokens = 16;
+        public long LogicalBytes => _owned.Sum(WorkspaceTensorBytes);
 
         public BatchWorkspace(VulkanBackend gpu, int cols, int hidden, int rows)
         {
