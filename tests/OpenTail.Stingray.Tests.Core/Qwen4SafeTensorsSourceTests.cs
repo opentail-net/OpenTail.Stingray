@@ -16,14 +16,18 @@ public sealed class Qwen4SafeTensorsSourceTests
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
         Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
             "Complete official SafeTensors checkpoint required.");
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         using var native = Qwen4SafeTensorsSource.Open(directory!);
         int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
         var lazy = Qwen4ExpTensorSet.Load(native, hp, layers);
         Assert.Equal((0, 0L), native.TransformedWeightStats);
+        Report("lazy setup");
         float[][] expected;
         using (var pass = new Qwen4ExpForwardPass(native, hp, lazy, maxContextLength: 32))
             expected = [pass.Forward(5, 0).ToArray(), pass.Forward(12, 1).ToArray()];
+        Report("two-token lazy decode");
 
         // A forwarding source selects the eager resolution path while sharing the native
         // transform cache, avoiding a second copy of the checkpoint's transformed weights.
@@ -31,6 +35,15 @@ public sealed class Qwen4SafeTensorsSourceTests
         using var eagerPass = new Qwen4ExpForwardPass(native, hp, eager, maxContextLength: 32);
         Assert.Equal(expected[0], eagerPass.Forward(5, 0).ToArray());
         Assert.Equal(expected[1], eagerPass.Forward(12, 1).ToArray());
+        Report("eager comparison complete");
+
+        void Report(string stage)
+        {
+            process.Refresh();
+            var copies = native.TransformedWeightStats;
+            Console.WriteLine($"{stage}: elapsed {timer.Elapsed.TotalSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB, " +
+                $"process peak {process.PeakWorkingSet64 / 1048576} MiB, transformed {copies.Tensors} tensors / {copies.Bytes / 1048576.0:F2} MiB.");
+        }
     }
 
     private sealed unsafe class EagerSource(Qwen4SafeTensorsSource native) : IModelTensorSource, IQwen4PleTable
