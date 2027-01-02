@@ -2076,6 +2076,28 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     public void PrefillWithPerPositionLogits(IReadOnlyList<int> tokens, int startPos, Action<int, ReadOnlySpan<float>> onLogits)
     {
         ArgumentNullException.ThrowIfNull(onLogits);
+        if (!CpuPrefillWithVulkan)
+        {
+            PrefillWithPerPositionLogitsCore(tokens, startPos, onLogits);
+            return;
+        }
+
+        // Per-position scoring must honor the same CPU-prefill handoff as ordinary prefill.
+        var saved = (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+            _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill);
+        _vulkanProjection = null; _vulkanExperts = null; _vulkanRouter = null; _vulkanPle = null;
+        _vulkanHc = null; _vulkanQsa = null; _vulkanGdn = null; _vulkanMixers = null;
+        _vulkanShared = null; _vulkanSharedPrefill = null; _vulkanExpertPrefill = null;
+        try { PrefillWithPerPositionLogitsCore(tokens, startPos, onLogits); }
+        finally
+        {
+            (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+                _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill) = saved;
+        }
+    }
+
+    private void PrefillWithPerPositionLogitsCore(IReadOnlyList<int> tokens, int startPos, Action<int, ReadOnlySpan<float>> onLogits)
+    {
         if (tokens.Count < 2 || !CanPrefillLayerMajor(tokens.Count))
         {
             for (int i = 0; i < tokens.Count; i++) onLogits(i, Forward(tokens[i], startPos + i));

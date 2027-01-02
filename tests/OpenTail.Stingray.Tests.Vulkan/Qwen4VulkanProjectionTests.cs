@@ -1067,6 +1067,25 @@ public sealed class Qwen4VulkanProjectionTests
         hybrid.AttachVulkanShared(mixers); hybrid.AttachVulkanSharedPrefill(mixers); hybrid.AttachVulkanExpertPrefill(mixers);
         hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); hybrid.AttachVulkanHc(hc);
         hybrid.AttachVulkanPle(ple); hybrid.AttachVulkanRouter(router);
+        // Batched scoring must also use CPU prefill, while retaining device attachments for decode.
+        using (var scoreCpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32))
+        using (var scoreHybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32))
+        {
+            scoreHybrid.CpuPrefillWithVulkan = true;
+            scoreHybrid.AttachVulkanGdn(gdn); scoreHybrid.AttachVulkanQsa(qsa);
+            scoreHybrid.AttachVulkanHc(hc); scoreHybrid.AttachVulkanExpertPrefill(mixers);
+            float[][] reference = new float[4][];
+            for (int i = 0; i < reference.Length; i++) reference[i] = scoreCpu.Forward(tokens[i], i).ToArray();
+            int seen = 0;
+            scoreHybrid.PrefillWithPerPositionLogits(tokens[..4], 0, (i, logits) =>
+            {
+                Assert.Equal(reference[i], logits.ToArray());
+                seen++;
+            });
+            Assert.Equal(4, seen);
+            Assert.Equal(0, gdn.StateUploads);
+            Assert.Equal(0L, qsa.KvRowsUploaded);
+        }
         int actual = ArgMax(hybrid.Prefill(tokens));
         Assert.Equal(expected, actual);
         Assert.Equal(0, gdn.StateUploads);
