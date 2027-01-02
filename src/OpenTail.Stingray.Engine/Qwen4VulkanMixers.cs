@@ -15,6 +15,11 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
     private long _bytes;
     private long _hits, _misses, _evictions, _uploadedBytes, _setupTicks;
     private long _routedAllocations, _routedReloads, _routedHits, _routedCacheHits, _routedUploadedBytes, _routedSetupTicks, _routedResidentBytes;
+    private long _routedSingle, _routedTwoToFour, _routedFiveToSixteen, _routedOverTile, _routedSingleWeightBytes;
+    internal (long Single, long TwoToFour, long FiveToSixteen, long OverTile, long SingleWeightBytes) RoutedGroupStats
+    {
+        get { lock (_gate) return (_routedSingle, _routedTwoToFour, _routedFiveToSixteen, _routedOverTile, _routedSingleWeightBytes); }
+    }
     private (nint Gate, nint Up, nint Down)? _routedKey;
     private RoutedWeights? _routedWeights;
     internal (long Allocations, long Reloads, long UploadedBytes, long Hits, long ResidentBytes, long CacheHits) RoutedUploadStats
@@ -102,6 +107,8 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             $"residentWeightBytes={_bytes} uploadedWeightBytes={_uploadedBytes} weightSetupMs={ms:F1} " +
             $"routedAllocations={_routedAllocations} routedReloads={_routedReloads} routedHits={_routedHits} routedUploadedBytes={_routedUploadedBytes} " +
             $"routedCacheHits={_routedCacheHits} routedResidentWeightBytes={_routedResidentBytes} totalResidentWeightBytes={_bytes + _routedResidentBytes} " +
+            $"routedGroups[1/2-4/5-16/17+]={_routedSingle}/{_routedTwoToFour}/{_routedFiveToSixteen}/{_routedOverTile} " +
+            $"routedSingleRequestedWeightBytes={_routedSingleWeightBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
             $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");
@@ -305,6 +312,14 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             foreach (int x in experts)
             {
                 int start = counts[x], total = counts[x + 1] - start;
+                if (total == 1)
+                {
+                    _routedSingle++;
+                    _routedSingleWeightBytes += g0.Info.ByteSize + u0.Info.ByteSize + d0.Info.ByteSize;
+                }
+                else if (total >= 2 && total <= 4) _routedTwoToFour++;
+                else if (total >= 5 && total <= BatchWorkspace.Tokens) _routedFiveToSixteen++;
+                else if (total > BatchWorkspace.Tokens) _routedOverTile++;
                 var (g, u, d) = GetRoutedWeights(Qwen4VulkanExperts.Slice(gate, x, 0, hidden),
                     Qwen4VulkanExperts.Slice(up, x, upOffset, hidden), Qwen4VulkanExperts.Slice(down, x, 0, cols), cols, hidden);
                 for (int at = 0; at < total; at += BatchWorkspace.Tokens)

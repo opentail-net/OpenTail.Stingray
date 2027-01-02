@@ -99,6 +99,12 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.Equal(0, warm.RoutedUploadStats.UploadedBytes);
             Assert.Equal(before.Evictions, warm.CacheStats.Evictions);
             Assert.Equal(before.UploadedBytes, warm.CacheStats.UploadedBytes);
+            var groupsBefore = warm.RoutedGroupStats;
+            Assert.True(warm.TryRoutedBatch(gr, ur, dr, 0, [0, 1], [0, 1, 2], [0, 1],
+                singleWeights, input, repeated, 2, 1, cols, hidden));
+            var groupsAfter = warm.RoutedGroupStats;
+            Assert.Equal(2, groupsAfter.Single - groupsBefore.Single);
+            Assert.Equal(6L * cols * hidden * sizeof(ushort), groupsAfter.SingleWeightBytes - groupsBefore.SingleWeightBytes);
             for (int t = 0; t < tokens; t++)
             {
                 var x = input.AsSpan(t * cols, cols);
@@ -174,6 +180,8 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.Equal(1, transient.RoutedUploadStats.Allocations);
             Assert.Equal(1, transient.RoutedUploadStats.Reloads);
             Assert.Equal(3L * cols * hidden / 32 * 34, transient.RoutedUploadStats.ResidentBytes);
+            Assert.Equal(2, transient.RoutedGroupStats.FiveToSixteen);
+            Assert.Equal(0, transient.RoutedGroupStats.Single);
             for (int i = 0; i < output.Length; i++) Assert.InRange(Math.Abs(output[i] - reused[i]), 0, 0.00002f);
             for (int t = 0; t < tokens; t++)
             {
