@@ -162,6 +162,16 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         }
     }
 
+    // Release the old allocation before requesting a larger one to limit peak memory.
+    // If allocation fails, the caller must retain no ownership of the freed buffer.
+    internal static void ReplaceBuffer<T>(ref T? buffer, Action<T> free, Func<T> allocate) where T : class
+    {
+        var previous = buffer;
+        buffer = null;
+        if (previous is not null) free(previous);
+        buffer = allocate();
+    }
+
     private Tensor _projectionInput = null!, _projectionOutput = null!;
     private float[] _projectionHostInput = [], _projectionHostOutput = [];
     private bool _hasProjectionInput, _hasProjectionOutput;
@@ -178,14 +188,14 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
         int inputSize = checked(tile * cols), outputSize = checked(tile * rows);
         if (_projectionHostInput.Length < inputSize)
         {
-            if (_hasProjectionInput) { gpu.Free(_projectionInput); _hasProjectionInput = false; }
+            if (_hasProjectionInput) { _hasProjectionInput = false; _projectionHostInput = []; gpu.Free(_projectionInput); }
             _projectionInput = gpu.Allocate(TensorShape.D1(inputSize), exact: true);
             _hasProjectionInput = true;
             _projectionHostInput = new float[inputSize];
         }
         if (_projectionHostOutput.Length < outputSize)
         {
-            if (_hasProjectionOutput) { gpu.Free(_projectionOutput); _hasProjectionOutput = false; }
+            if (_hasProjectionOutput) { _hasProjectionOutput = false; _projectionHostOutput = []; gpu.Free(_projectionOutput); }
             _projectionOutput = gpu.Allocate(TensorShape.D1(outputSize), exact: true);
             _hasProjectionOutput = true;
             _projectionHostOutput = new float[outputSize];
@@ -294,8 +304,7 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             void Ensure(ref Tensor? tensor, int size)
             {
                 if (tensor != null && tensor.ElementCount >= size) return;
-                if (tensor != null) gpu.Free(tensor);
-                tensor = gpu.Allocate(TensorShape.D1(size), exact: true);
+                ReplaceBuffer(ref tensor, gpu.Free, () => gpu.Allocate(TensorShape.D1(size), exact: true));
             }
             if (_batch is null || _batchShape != (cols, hidden, cols))
             {

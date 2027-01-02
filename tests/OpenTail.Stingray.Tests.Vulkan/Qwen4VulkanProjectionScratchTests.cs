@@ -9,6 +9,23 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 public sealed class Qwen4VulkanProjectionScratchTests
 {
     [Fact]
+    public void BufferReplacementFailureClearsOwnershipAndAllowsRetry()
+    {
+        object original = new();
+        object? buffer = original;
+        int freed = 0;
+        void Free(object item) { Assert.Same(original, item); freed++; }
+        Assert.Throws<InvalidOperationException>(() =>
+            Qwen4VulkanMixers.ReplaceBuffer(ref buffer, Free, () => throw new InvalidOperationException()));
+        Assert.Null(buffer);
+        Assert.Equal(1, freed);
+        object replacement = new();
+        Qwen4VulkanMixers.ReplaceBuffer(ref buffer, Free, () => replacement);
+        Assert.Same(replacement, buffer);
+        Assert.Equal(1, freed);
+    }
+
+    [Fact]
     public void ProjectionScratchCountsUniqueBuffersAndReleasesThem()
     {
         VulkanBackend? device;
