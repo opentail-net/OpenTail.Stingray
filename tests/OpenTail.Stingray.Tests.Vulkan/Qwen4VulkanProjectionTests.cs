@@ -890,6 +890,44 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointRoutedPrefillWorkspaceProfile()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_WORKSPACE_PROFILE") == "1",
+            "Opt in to the single-pass checkpoint workspace profile.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
+            + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(16).ToArray();
+        Assert.Equal(16, tokens.Length);
+        using var mixers = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
+        using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        pass.AttachVulkanExpertPrefill(mixers);
+        process.Refresh();
+        long before = process.WorkingSet64;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var logits = pass.Prefill(tokens);
+        timer.Stop();
+        process.Refresh();
+        Assert.True(float.IsFinite(logits[0]));
+        Assert.True(mixers.RoutedBatchCalls > 0);
+        Assert.True(mixers.WorkspaceBytes > 0 && mixers.RoutedUploadStats.ResidentBytes > 0);
+        Console.WriteLine($"Routed prefill: {timer.Elapsed.TotalMilliseconds:F1} ms, process working set {before / 1048576} -> " +
+            $"{process.WorkingSet64 / 1048576} MiB, process peak {process.PeakWorkingSet64 / 1048576} MiB; " +
+            $"logical resident weights {mixers.CacheStats.ResidentBytes + mixers.RoutedUploadStats.ResidentBytes} bytes, " +
+            $"mixer workspace {mixers.WorkspaceBytes} bytes, uploaded {mixers.RoutedUploadStats.UploadedBytes} bytes. " +
+            "Workspace excludes private projection buffers, host arrays and driver overhead.");
+    }
+
+    [Fact]
     public void CheckpointRoutedSingletonPrefillTiming()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SINGLETON_TIMING") == "1",
