@@ -1840,7 +1840,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private Qwen4VulkanMixers? _vulkanShared;
     private Qwen4VulkanMixers? _vulkanSharedPrefill;
     private Qwen4VulkanMixers? _vulkanExpertPrefill;
-    private readonly bool _vulkanRoutedCpuSingletons =
+    internal bool VulkanRoutedCpuSingletonsEnabled { get; set; } =
         Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1";
     internal long VulkanRoutedCpuSingletonGroups { get; private set; }
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
@@ -2788,7 +2788,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
-            bool splitSingletons = _vulkanExpertPrefill is not null && _vulkanRoutedCpuSingletons;
+            bool splitSingletons = _vulkanExpertPrefill is not null && VulkanRoutedCpuSingletonsEnabled;
             if (splitSingletons)
                 foreach (int x in usedExperts)
                     if (count[x + 1] - count[x] == 1) VulkanRoutedCpuSingletonGroups++;

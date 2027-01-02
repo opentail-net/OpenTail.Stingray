@@ -890,6 +890,51 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointRoutedSingletonPrefillTiming()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SINGLETON_TIMING") == "1",
+            "Opt in to the bounded routed-prefill comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        int[] tokens = GgufTokenizer.FromGgufModel(model).Encode("The capital of France is Paris. The capital of Italy is Rome. "
+            + "The capital of Spain is Madrid. The capital of Germany is Berlin.").Take(16).ToArray();
+        Assert.Equal(16, tokens.Length);
+        using var fullCache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
+        using var splitCache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
+
+        (double Ms, int Top) Run(bool split, string phase)
+        {
+            var cache = split ? splitCache : fullCache;
+            long before = cache.RoutedUploadStats.UploadedBytes;
+            using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+            pass.VulkanRoutedCpuSingletonsEnabled = split;
+            pass.AttachVulkanExpertPrefill(cache);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            ReadOnlySpan<float> logits = pass.Prefill(tokens);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            int top = 0;
+            for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[top]) top = i;
+            Assert.True(split ? pass.VulkanRoutedCpuSingletonGroups > 0 : cache.RoutedBatchCalls > 0);
+            Console.WriteLine($"Routed prefill {phase} split={split} ms={ms:F1} uploadedBytes={cache.RoutedUploadStats.UploadedBytes - before} cpuSingletons={pass.VulkanRoutedCpuSingletonGroups} argmax={top}");
+            return (ms, top);
+        }
+
+        Run(false, "warmup"); Run(true, "warmup");
+        var a = Run(false, "timed"); var b = Run(true, "timed");
+        var c = Run(true, "timed"); var d = Run(false, "timed");
+        Assert.Equal(a.Top, b.Top); Assert.Equal(a.Top, c.Top); Assert.Equal(a.Top, d.Top);
+        Console.WriteLine($"Routed prefill mean full={(a.Ms + d.Ms) / 2:F1} ms split={(b.Ms + c.Ms) / 2:F1} ms.");
+    }
+
+    [Fact]
     public void CheckpointCpuPrefillVulkanDecodeComparison()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_CPU_PREFILL") == "1",
