@@ -8,6 +8,43 @@ namespace OpenTail.Stingray.Tests.Core;
 public sealed class Qwen4SafeTensorsSourceTests
 {
     [Fact]
+    public void OfficialDeferredAndEagerWeightsProduceIdenticalShortDecode()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LAZY_PARITY") == "1",
+            "Native lazy/eager inference comparison requires explicit opt-in.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_SAFETENSORS_LAZY_WEIGHTS"));
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var native = Qwen4SafeTensorsSource.Open(directory!);
+        int layers = Convert.ToInt32(native.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(native.Metadata, layers);
+        var lazy = Qwen4ExpTensorSet.Load(native, hp, layers);
+        Assert.Equal((0, 0L), native.TransformedWeightStats);
+        float[][] expected;
+        using (var pass = new Qwen4ExpForwardPass(native, hp, lazy, maxContextLength: 32))
+            expected = [pass.Forward(5, 0).ToArray(), pass.Forward(12, 1).ToArray()];
+
+        // A forwarding source selects the eager resolution path while sharing the native
+        // transform cache, avoiding a second copy of the checkpoint's transformed weights.
+        var eager = Qwen4ExpTensorSet.Load(new EagerSource(native), hp, layers);
+        using var eagerPass = new Qwen4ExpForwardPass(native, hp, eager, maxContextLength: 32);
+        Assert.Equal(expected[0], eagerPass.Forward(5, 0).ToArray());
+        Assert.Equal(expected[1], eagerPass.Forward(12, 1).ToArray());
+    }
+
+    private sealed unsafe class EagerSource(Qwen4SafeTensorsSource native) : IModelTensorSource, IQwen4PleTable
+    {
+        public IReadOnlyList<GgufTensorInfo> Tensors => native.Tensors;
+        public IReadOnlyDictionary<string, object> Metadata => native.Metadata;
+        public GgufTensorInfo PleInfo => native.PleInfo;
+        public byte* GetPleRow(long row) => native.GetPleRow(row);
+        public GgufTensorInfo? FindTensor(string name) => native.FindTensor(name);
+        public ReadOnlySpan<byte> GetTensorData(GgufTensorInfo tensor) => native.GetTensorData(tensor);
+        public byte* GetTensorDataPtr(GgufTensorInfo tensor) => native.GetTensorDataPtr(tensor);
+    }
+
+    [Fact]
     public unsafe void OfficialDeferredWeightsResolveToCachedTransforms()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LAZY") == "1",
