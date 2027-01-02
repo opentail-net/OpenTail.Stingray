@@ -25,15 +25,30 @@ public sealed class Qwen4RoutedQ8KPrefillTests
             "A careful comparison measures the same inputs and records the result. ", 8));
         int[] tokens = GgufTokenizer.FromGgufModel(model).Encode(text).Take(64).ToArray();
         Assert.Equal(64, tokens.Length);
-        using var separate = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 96);
-        using var grouped = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 96);
-        separate.MoeQ8KGroupsEnabled = false;
-        grouped.MoeQ8KGroupsEnabled = true;
-        float[] expected = separate.Prefill(tokens).ToArray();
-        ReadOnlySpan<float> actual = grouped.Prefill(tokens);
-        Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++)
-            Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
-                $"Logit {i}: per-expert {expected[i]}, grouped {actual[i]}.");
+        (float[] Logits, double Ms) Run(bool grouped, string phase)
+        {
+            using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 96);
+            pass.MoeQ8KGroupsEnabled = grouped;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            ReadOnlySpan<float> logits = pass.Prefill(tokens);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            Console.WriteLine($"Q8_K prefill {phase} grouped={grouped} ms={ms:F1}");
+            return (logits.ToArray(), ms);
+        }
+        static void Match(float[] expected, float[] actual)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(BitConverter.SingleToInt32Bits(expected[i]) == BitConverter.SingleToInt32Bits(actual[i]),
+                    $"Logit {i}: per-expert {expected[i]}, grouped {actual[i]}.");
+        }
+        var separate = Run(false, "warmup"); var grouped = Run(true, "warmup");
+        Match(separate.Logits, grouped.Logits);
+        if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_MOE_Q8K_TIMING") != "1") return;
+        var a = Run(false, "timed"); var b = Run(true, "timed");
+        var c = Run(true, "timed"); var d = Run(false, "timed");
+        Match(separate.Logits, a.Logits); Match(separate.Logits, b.Logits);
+        Match(separate.Logits, c.Logits); Match(separate.Logits, d.Logits);
+        Console.WriteLine($"Q8_K prefill mean per-expert={(a.Ms + d.Ms) / 2:F1} ms grouped={(b.Ms + c.Ms) / 2:F1} ms.");
     }
 }
