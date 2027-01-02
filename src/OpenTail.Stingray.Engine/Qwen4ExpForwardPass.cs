@@ -389,6 +389,13 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         }
     }
 
+    /// <summary>Snapshot of process-wide routed expert stage timers for isolated diagnostics.</summary>
+    internal static (bool Enabled, double GateUpMs, double DownMs, double ExpertMs) RoutedProfileSnapshot()
+    {
+        static double Ms(int stage) => Stopwatch.GetElapsedTime(0, Prof.Ticks[stage]).TotalMilliseconds;
+        return (Prof.On, Ms(Prof.ExGateUp), Ms(Prof.ExDown), Ms(Prof.Experts));
+    }
+
     /// <summary>
     /// Advances the sequence by one token without the output projection. Prefill needs logits only for its last token,
     /// and the 248k-row output matvec is a large share of a token's cost.
