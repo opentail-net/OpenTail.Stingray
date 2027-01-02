@@ -235,11 +235,12 @@ public sealed class Qwen4SafeTensorsSourceTests
             Floats(pleLayer + "norm_query.weight", [4], new float[4]);
             Floats(pleLayer + "norm_conv.weight", [4], new float[4]);
             Floats(pleLayer + "conv1d.weight", [4, 1, 2], new float[8]);
-            void WriteTensors(string path)
+            void WriteTensors(string path, IEnumerable<(string Name, string Type, int[] Shape, byte[] Data)>? selected = null)
             {
+                var entries = (selected ?? tensors).ToArray();
                 var header = new List<string>();
                 long offset = 0;
-                foreach (var t in tensors)
+                foreach (var t in entries)
                 {
                     header.Add($"\u0022{t.Name}\u0022:{{\u0022dtype\u0022:\u0022{t.Type}\u0022,\u0022shape\u0022:[{string.Join(",", t.Shape)}],\u0022data_offsets\u0022:[{offset},{offset + t.Data.Length}]}}");
                     offset += t.Data.Length;
@@ -247,7 +248,7 @@ public sealed class Qwen4SafeTensorsSourceTests
                 byte[] json = Encoding.UTF8.GetBytes("{" + string.Join(",", header) + "}");
                 using var file = new BinaryWriter(File.Create(path));
                 file.Write((ulong)json.Length); file.Write(json);
-                foreach (var t in tensors) file.Write(t.Data);
+                foreach (var t in entries) file.Write(t.Data);
             }
             WriteTensors(Path.Combine(dir, "model.safetensors"));
             var description = OpenTail.Stingray.Engine.Planning.ModelDescription.FromPackage(
@@ -270,6 +271,30 @@ public sealed class Qwen4SafeTensorsSourceTests
             File.Copy(Path.Combine(dir, "config.json"), Path.Combine(badDir, "config.json"));
             int shard = tensors.FindIndex(t => t.Name == ple + "ngram_embedding.shard_0.weight");
             var original = tensors[shard];
+            int second = tensors.FindIndex(t => t.Name == ple + "ngram_embedding.shard_1.weight");
+            var secondOriginal = tensors[second];
+            string splitDir = Path.Combine(dir, "split-shard");
+            Directory.CreateDirectory(splitDir);
+            File.Copy(Path.Combine(dir, "config.json"), Path.Combine(splitDir, "config.json"));
+            static byte[] FloatBytes(params float[] values) => MemoryMarshal.AsBytes(values.AsSpan()).ToArray();
+            tensors[shard] = (original.Name, "F32", [1, 2], FloatBytes(1, 2));
+            tensors[second] = (secondOriginal.Name, "F32", [3, 2], FloatBytes(3, 4, 5, 6, 7, 8));
+            WriteTensors(Path.Combine(splitDir, "model-00001.safetensors"), tensors.Where(t => t.Name != original.Name));
+            WriteTensors(Path.Combine(splitDir, "model-00002.safetensors"), [tensors[shard]]);
+            using (var split = Qwen4SafeTensorsSource.Open(splitDir))
+            {
+                for (int row = 0; row < 4; row++)
+                    Assert.Equal(new float[] { row * 2 + 1, row * 2 + 2 }, new ReadOnlySpan<float>(split.GetPleRow(row), 2).ToArray());
+            }
+            // Physical file order differs from logical shard order, and shard lengths differ.
+            tensors[second] = (secondOriginal.Name, "F16", [3, 2], new byte[12]);
+            WriteTensors(Path.Combine(splitDir, "model-00001.safetensors"), tensors.Where(t => t.Name != original.Name));
+            Assert.Contains("Inconsistent PLE shard", Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(splitDir)).Message);
+            tensors[second] = (ple + "ngram_embedding.shard_2.weight", "F32", [3, 2], FloatBytes(3, 4, 5, 6, 7, 8));
+            WriteTensors(Path.Combine(splitDir, "model-00001.safetensors"), tensors.Where(t => t.Name != original.Name));
+            Assert.Contains("Noncontiguous PLE shards", Assert.Throws<InvalidDataException>(() => Qwen4SafeTensorsSource.Open(splitDir)).Message);
+            tensors[shard] = original;
+            tensors[second] = secondOriginal;
             foreach (int[] shape in new[] { new[] { 0, 2 }, new[] { 2, 0 } })
             {
                 tensors[shard] = (original.Name, original.Type, shape, []);
