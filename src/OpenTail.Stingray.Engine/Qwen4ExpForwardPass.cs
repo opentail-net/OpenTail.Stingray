@@ -1843,6 +1843,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     internal bool VulkanRoutedCpuSingletonsEnabled { get; set; } =
         Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1";
     internal long VulkanRoutedCpuSingletonGroups { get; private set; }
+    internal long VulkanRoutedCpuSparseGroups { get; private set; }
+    // The singleton experiment remains the default. Larger groups require an explicit opt-in.
+    internal int VulkanRoutedCpuMaxRows { get; set; } =
+        int.TryParse(Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_MAX_ROWS"), out int maxRows)
+            ? Math.Clamp(maxRows, 1, 16) : 1;
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
     internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
@@ -2791,7 +2796,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             bool splitSingletons = _vulkanExpertPrefill is not null && VulkanRoutedCpuSingletonsEnabled;
             if (splitSingletons)
                 foreach (int x in usedExperts)
-                    if (count[x + 1] - count[x] == 1) VulkanRoutedCpuSingletonGroups++;
+                {
+                    int rows = count[x + 1] - count[x];
+                    if (rows == 1) VulkanRoutedCpuSingletonGroups++;
+                    if (rows <= VulkanRoutedCpuMaxRows) VulkanRoutedCpuSparseGroups++;
+                }
             bool routedGpu = !splitSingletons && _vulkanExpertPrefill?.TryRoutedBatch(gateW, upW, downExps, upOffset,
                 usedExperts, count, pairOf, topW, input, output, n, topK, E, interDim) == true;
             if (!routedGpu)
@@ -2809,7 +2818,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                         for (int i = 0; i < cnt; i++)
                             input.AsSpan(pairOf[p0 + i] / topK * E, E).CopyTo(buf.gathered.AsSpan(i * E, E));
                         bool gpu = false;
-                        if (_vulkanExpertPrefill is { } projections && cnt >= 2)
+                        if (_vulkanExpertPrefill is { } projections && cnt >= 2
+                            && (!splitSingletons || cnt > VulkanRoutedCpuMaxRows))
                         {
                             var g = Qwen4VulkanExperts.Slice(gateW, x, 0, interDim);
                             var u = Qwen4VulkanExperts.Slice(upW, x, upOffset, interDim);

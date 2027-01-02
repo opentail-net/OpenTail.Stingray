@@ -51,9 +51,13 @@ public sealed class Qwen4VulkanProjectionTests
     [Fact]
     public void CheckpointMixerPrefillAgreesWithCpu() => ComparePrefill(routed: false, mixer: true);
 
-    private static void ComparePrefill(bool routed, bool mixer = false)
+    [Fact]
+    public void CheckpointRoutedSparsePrefillAgreesWithCpu() => ComparePrefill(routed: true, sparseRows: 4);
+
+    private static void ComparePrefill(bool routed, bool mixer = false, int sparseRows = 0)
     {
-        string setting = mixer ? "STINGRAY_Q4E_TEST_VULKAN_MIXER_PREFILL" : routed ? "STINGRAY_Q4E_TEST_VULKAN_EXPERT_PREFILL" : "STINGRAY_Q4E_TEST_VULKAN_SHARED_PREFILL";
+        string setting = sparseRows > 0 ? "STINGRAY_Q4E_TEST_VULKAN_SPARSE_PREFILL" :
+            mixer ? "STINGRAY_Q4E_TEST_VULKAN_MIXER_PREFILL" : routed ? "STINGRAY_Q4E_TEST_VULKAN_EXPERT_PREFILL" : "STINGRAY_Q4E_TEST_VULKAN_SHARED_PREFILL";
         Assert.SkipUnless(Environment.GetEnvironmentVariable(setting) == "1",
             "Opt in to the checkpoint prefill comparison.");
         string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
@@ -66,11 +70,16 @@ public sealed class Qwen4VulkanProjectionTests
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
-        bool cpuSingles = routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1";
+        bool cpuSingles = routed && (sparseRows > 0 || Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1");
         bool reuseRouted = cpuSingles || routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_PREFILL_SCRATCH") == "1";
         using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: reuseRouted);
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        if (sparseRows > 0)
+        {
+            hybrid.VulkanRoutedCpuSingletonsEnabled = true;
+            hybrid.VulkanRoutedCpuMaxRows = sparseRows;
+        }
         if (mixer) hybrid.AttachVulkanMixers(cache);
         else if (routed) hybrid.AttachVulkanExpertPrefill(cache);
         else hybrid.AttachVulkanSharedPrefill(cache);
@@ -89,7 +98,8 @@ public sealed class Qwen4VulkanProjectionTests
         {
             Assert.True(hybrid.VulkanRoutedCpuSingletonGroups > 0);
             Assert.Equal(0, cache.RoutedBatchCalls);
-            Console.WriteLine($"Routed singleton groups on CPU: {hybrid.VulkanRoutedCpuSingletonGroups}; dense Vulkan batches: {cache.SharedBatchCalls}.");
+            if (sparseRows > 0) Assert.True(hybrid.VulkanRoutedCpuSparseGroups > hybrid.VulkanRoutedCpuSingletonGroups);
+            Console.WriteLine($"Routed CPU groups: {hybrid.VulkanRoutedCpuSparseGroups} (singletons {hybrid.VulkanRoutedCpuSingletonGroups}); dense Vulkan batches: {cache.SharedBatchCalls}.");
         }
         Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : cpuSingles ? cache.SharedBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
