@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using OpenTail.Stingray.Core;
@@ -2839,7 +2840,12 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                     RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, down, interDim, n);
                 else
                 Parallel.For(0, usedExperts.Count,
-                    () => (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
+                    // Sparse Vulkan routing uses this path on every layer. Reuse worker buffers across layers;
+                    // only the first cnt rows are read or written, so rented arrays need no clearing.
+                    () => splitSingletons
+                        ? (gathered: ArrayPool<float>.Shared.Rent(maxCnt * E), gate: ArrayPool<float>.Shared.Rent(maxCnt * interDim),
+                           up: ArrayPool<float>.Shared.Rent(maxCnt * interDim), down: ArrayPool<float>.Shared.Rent(maxCnt * E))
+                        : (gathered: new float[maxCnt * E], gate: new float[maxCnt * interDim], up: new float[maxCnt * interDim], down: new float[maxCnt * E]),
                     (ui, _, buf) =>
                     {
                         int x = usedExperts[ui];
@@ -2871,7 +2877,14 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                         buf.down.AsSpan(0, cnt * E).CopyTo(down.AsSpan(p0 * E));
                         return buf;
                     },
-                    _ => { });
+                    buf =>
+                    {
+                        if (!splitSingletons) return;
+                        ArrayPool<float>.Shared.Return(buf.gathered);
+                        ArrayPool<float>.Shared.Return(buf.gate);
+                        ArrayPool<float>.Shared.Return(buf.up);
+                        ArrayPool<float>.Shared.Return(buf.down);
+                    });
 
                 long ct = Prof.Now();
                 var placeOf = _moeRouting.Places;
