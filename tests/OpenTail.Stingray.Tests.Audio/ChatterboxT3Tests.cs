@@ -36,6 +36,22 @@ public sealed class ChatterboxT3Tests : HeavyTestBase
         }
     }
 
+    /// <summary>The numbers are those of transformers' GPT2Tokenizer with the files of ResembleAI/chatterbox-turbo (2027-01-01).</summary>
+    [Theory]
+    [InlineData("That is really funny. [laugh] Well, let us go home now.", new[] { 2504, 318, 1107, 8258, 13, 220, 50275, 3894, 11, 1309, 514, 467, 1363, 783, 13 })]
+    [InlineData("[whispering] Come closer, I have a secret.", new[] { 50260, 7911, 5699, 11, 314, 423, 257, 3200, 13 })]
+    [InlineData("Oh no.[sigh][clear throat] Fine, [maybe] later.", new[] { 5812, 645, 13, 50268, 50267, 17867, 11, 685, 25991, 60, 1568, 13 })]
+    [InlineData("He said \"wait\" (twice) - and left at 10:45.", new[] { 1544, 531, 366, 17077, 1, 357, 4246, 501, 8, 532, 290, 1364, 379, 838, 11, 2231, 13 })]
+    [InlineData("Let's go, I'm sure it's fine.", new[] { 5756, 338, 467, 11, 314, 1101, 1654, 340, 338, 3734, 13 })]
+    public void ChatterboxTokenizer_CutsTextAsTheMakersDo(string text, int[] expected)
+    {
+        string? t3Path = FindRepoFile("models/chatterbox-turbo-t3-q4_k.gguf");
+        if (t3Path is null) Assert.Skip("t3Path not found (checkpoint or fixture missing).");
+
+        using var weights = new ChatterboxWeights(t3Path);
+        Assert.Equal(expected, new ChatterboxTokenizer(weights).Encode(text));
+    }
+
     [Fact]
     public void ChatterboxAcousticLm_RealT3Weights_GeneratesValidInVocabSpeechTokens()
     {

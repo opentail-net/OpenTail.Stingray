@@ -61,7 +61,9 @@ public sealed class ChatterboxWeights : IDisposable
             throw new FileNotFoundException($"Chatterbox T3 model file not found: {t3Path}");
 
         T3Model = GgufModel.Open(t3Path);
-        Tokenizer = GgufTokenizer.FromGgufModel(T3Model);
+        // The makers use GPT2Tokenizer and the file does not say so. The general default cuts a sign off the space before it, so that every ` "`, ` (` and ` -`
+        // reached the voice as other pieces than it was taught with (found 2027-01-01).
+        Tokenizer = GgufTokenizer.FromGgufModel(T3Model, undeclaredPre: "gpt-2");
 
         NumLayers = GetInt("chatterbox.t3.n_layers", 24);
         HiddenDim = GetInt("chatterbox.t3.hidden_size", 1024);

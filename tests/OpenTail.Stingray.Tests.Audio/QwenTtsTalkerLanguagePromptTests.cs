@@ -27,6 +27,20 @@ public sealed class QwenTtsTalkerLanguagePromptTests : HeavyTestBase
         Assert.True(table.ContainsKey("chinese"));
     }
 
+    /// <summary>The numbers are those of transformers' Qwen2Tokenizer with the files of Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice (2027-01-01).</summary>
+    [Theory]
+    [InlineData("Let's go, I'm sure it's fine.", new[] { 10061, 594, 728, 11, 358, 2776, 2704, 432, 594, 6915, 13 })]
+    [InlineData("He said \"wait\" (twice) - and left at 10,45.", new[] { 1519, 1053, 330, 11489, 1, 320, 15560, 558, 8, 481, 323, 2115, 518, 220, 16, 15, 11, 19, 20, 13 })]
+    [InlineData("Don't you think we've done 25 of them?", new[] { 8002, 944, 498, 1744, 582, 3003, 2814, 220, 17, 20, 315, 1105, 30 })]
+    public void Tokenizer_CutsTextAsTheMakersDo(string text, int[] expected)
+    {
+        string? modelPath = FindRepoFile("models/qwen-talker-0.6b-base-Q8_0.gguf");
+        Assert.SkipUnless(modelPath != null, "models/qwen-talker-0.6b-base-Q8_0.gguf not found");
+
+        using var rawModel = GgufModel.Open(modelPath!);
+        Assert.Equal(expected, QwenTtsTalkerPromptBuilder.Tokenizer(rawModel).Encode(text));
+    }
+
     [Fact]
     public void BuildBasePrompt_WithExplicitLanguage_ProducesOneMoreRowThanAuto()
     {
@@ -35,7 +49,7 @@ public sealed class QwenTtsTalkerLanguagePromptTests : HeavyTestBase
 
         using var rawModel = GgufModel.Open(modelPath!);
         var weights = QwenTtsTalkerPromptBuilder.Weights.Load(rawModel);
-        var tokenizer = GgufTokenizer.FromGgufModel(rawModel);
+        var tokenizer = QwenTtsTalkerPromptBuilder.Tokenizer(rawModel);
         var languageTable = QwenTtsTalkerPromptBuilder.ReadLanguageTable(rawModel);
 
         var (autoEmbed, autoRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(weights, tokenizer, "Hello there.");

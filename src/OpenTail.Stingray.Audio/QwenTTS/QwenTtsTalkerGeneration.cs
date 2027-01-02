@@ -27,7 +27,7 @@ public static class QwenTtsTalkerGeneration
     public static int[] GenerateSemanticCodes(GgufModel rawModel, string utteranceText, int numLayers, int maxNewTokens = 200, string? language = null)
     {
         var weights = QwenTtsTalkerPromptBuilder.Weights.Load(rawModel);
-        var tokenizer = GgufTokenizer.FromGgufModel(rawModel);
+        var tokenizer = QwenTtsTalkerPromptBuilder.Tokenizer(rawModel);
         var languageTable = QwenTtsTalkerPromptBuilder.ReadLanguageTable(rawModel);
         var (promptEmbed, tRows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(weights, tokenizer, utteranceText, language, languageTable);
 

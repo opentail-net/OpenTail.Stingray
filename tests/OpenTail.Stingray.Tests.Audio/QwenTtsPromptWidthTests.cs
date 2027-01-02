@@ -42,7 +42,7 @@ public sealed class QwenTtsPromptWidthTests
         using var model = GgufModel.Open(path!);
         var weights = QwenTtsTalkerPromptBuilder.Weights.Load(model);
         Assert.Equal(2048, weights.HiddenDim);
-        var tokenizer = GgufTokenizer.FromGgufModel(model);
+        var tokenizer = QwenTtsTalkerPromptBuilder.Tokenizer(model);
         var (embedding, rows) = QwenTtsTalkerPromptBuilder.BuildBasePrompt(weights, tokenizer, "Hello there.");
         Assert.Equal(rows * weights.HiddenDim, embedding.Length);
         Assert.All(embedding, value => Assert.True(float.IsFinite(value)));

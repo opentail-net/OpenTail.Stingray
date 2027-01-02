@@ -55,7 +55,7 @@ public sealed class QwenTtsPipeline : ITextToSpeechPipeline
         _dacWeights = new QwenTtsCodecDacWeights(_codecModel);
 
         _talkerWeights = QwenTtsTalkerPromptBuilder.Weights.Load(_talkerModel);
-        _tokenizer = GgufTokenizer.FromGgufModel(_talkerModel);
+        _tokenizer = QwenTtsTalkerPromptBuilder.Tokenizer(_talkerModel);
         _languageTable = QwenTtsTalkerPromptBuilder.ReadLanguageTable(_talkerModel);
         _speakerTable = QwenTtsTalkerPromptBuilder.ReadSpeakerTable(_talkerModel);
         _modelType = _talkerModel.GetMetadata("qwen3-tts.model_type", "base");

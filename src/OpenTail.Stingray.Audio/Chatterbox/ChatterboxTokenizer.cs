@@ -1,4 +1,6 @@
 
+using System.Text.RegularExpressions;
+
 namespace OpenTail.Stingray.Audio.Chatterbox;
 
 /// <summary>
@@ -10,12 +12,13 @@ namespace OpenTail.Stingray.Audio.Chatterbox;
 /// start/stop text tokens. Without weights, falls back to a minimal char-level tokenizer (used only
 /// by the no-model test/demo path).
 /// </summary>
-public sealed class ChatterboxTokenizer
+public sealed partial class ChatterboxTokenizer
 {
     private readonly Dictionary<string, int> _vocab = new(StringComparer.Ordinal);
     private readonly Dictionary<char, int> _charVocab = [];
 
     private readonly GgufTokenizer? _real;
+    private readonly Dictionary<string, int> _tags = new(StringComparer.Ordinal);
     private readonly int _startTextToken;
     private readonly int _stopTextToken;
 
@@ -29,7 +32,15 @@ public sealed class ChatterboxTokenizer
         _real = weights.Tokenizer;
         _startTextToken = weights.StartTextToken;
         _stopTextToken = weights.StopTextToken;
+        // The sounds and manners, such as [laugh] and [whispering], stand after the end mark of GPT-2's vocabulary. The file does not say that they are
+        // whole tokens, so the shared tokenizer spelt them out and the voice read them aloud (found 2027-01-01).
+        if (weights.T3Model.Metadata.TryGetValue("tokenizer.ggml.tokens", out var all) && all is object[] tokens)
+            for (int id = tokens.Length - 1; id >= 0 && tokens[id] is string name && name != "<|endoftext|>"; id--)
+                if (Tag().IsMatch(name)) _tags[name] = id;
     }
+
+    [GeneratedRegex(@"\[[a-z ]+\]")]
+    private static partial Regex Tag();
 
     private void InitializeVocab()
     {
@@ -88,10 +99,17 @@ public sealed class ChatterboxTokenizer
         if (_real is { } tok)
         {
             string normalized = PuncNorm(text);
-            var ids = tok.Encode(normalized);
-            var result = new int[ids.Count];
-            for (int i = 0; i < ids.Count; i++) result[i] = ids[i];
-            return result;
+            var ids = new List<int>();
+            int from = 0;
+            foreach (Match tag in Tag().Matches(normalized))
+            {
+                if (!_tags.TryGetValue(tag.Value, out int id)) continue;
+                ids.AddRange(tok.Encode(normalized[from..tag.Index]));
+                ids.Add(id);
+                from = tag.Index + tag.Length;
+            }
+            ids.AddRange(tok.Encode(normalized[from..]));
+            return [.. ids];
         }
 
         if (string.IsNullOrWhiteSpace(text)) return [1, 2];

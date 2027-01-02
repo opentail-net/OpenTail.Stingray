@@ -40,8 +40,8 @@ and `--ref-text` (cloning), and `--tokenizer` (Parler, FishSpeech, and Dia's DAC
 | Dia 1.6B (nari-labs, 0626) | folder `dia-1.6b-0626` (two safetensors shards, 6.4 GB on disk) and the companion DAC codec `parler-tts-mini-v1.safetensors` (`--tokenizer`, `STINGRAY_TTS_DIA_AUX`) | **verified** (2026-12-26): 8 of 8 short lines exact, a story twice with one word missing. English | two built-in speakers, `[S1]` (a woman) and `[S2]` (a man) in the text, new and steadier on 2026-12-27 ([what changed](../3-product-and-runtime/2026-12-27-voices-by-ear-repair-plan.md#4-dia-2026-12-27)); text without tags is said by the first | seed; sounds such as `(laughs)` in the text; speed must be 1.0. Lines that it hurries are made up to 12% slower at the same pitch | no. About 5 times the length of the speech and 12 s more for each piece of up to 240 characters. [Results](tts-uncovered-candidates.md#short-lines-and-droning-fixed-2026-12-26) |
 | Kyutai TTS 1.6B (en, fr) | folder `kyutai-tts-1.6b-en_fr` (3.9 GB) with voice files under `voices/` | **verified**, exact, on four clips (three English, one French), via the CLI | `voice` = the path of a voice in huggingface.co/kyutai/tts-voices, with or without `.wav` (for example `alba-mackenna/casual`); the file for this checkpoint ends in `.1e68beda@240.safetensors` and is kept at the same path under `voices/`. The first installed voice by default; a name that is not installed is refused | seed; `<break time="1s"/>` in the text makes a pause | no |
 | Chatterbox, the original | folder `chatterbox-multilingual` (3.2 GB, the maker's files) | **verified** (2027-01-01): three English clips that copy a voice word for word; 23 languages with one sentence each, weak in Finnish, Danish, Hebrew and Arabic | `resemble_default` | `--language` (`language` on the server; English when left out), seed. A copied voice keeps the accent of its clip in other languages | **yes**: a clip of about ten seconds, no transcript needed |
-| Chatterbox-Turbo | `chatterbox-turbo-t3-q4_k.gguf` | **verified**, exact (preset voice) | `resemble_default` | seed only (no speed, no exaggeration control in the source) | not wired in this port |
-| Orpheus 3B (0.1 ft) | `orpheus-3b-0.1-ft.Q4_K_M.gguf` | **verified**, with word errors in two runs ("this is" came back as "Mrs.") | `tara` (default). Other names are in third-party docs only | the catalog notes that emotion tags such as `<laugh>` in the text pass through to the model; not tested here. Seed | no |
+| Chatterbox-Turbo | `chatterbox-turbo-t3-q4_k.gguf` | **verified**, exact (preset voice); 20 everyday sentences word for word (2027-01-01) | `resemble_default` | seed; sounds in the text: `[laugh]` `[chuckle]` `[cough]` `[sigh]` `[gasp]` `[groan]` `[sniff]` `[clear throat]` `[shush]` ([what was checked](#sounds-in-the-text)). No speed and no exaggeration control in the source | not wired in this port |
+| Orpheus 3B (0.1 ft) | `orpheus-3b-0.1-ft.Q4_K_M.gguf` | **verified**, with word errors in two runs ("this is" came back as "Mrs.") | `tara` (default). Other names are in third-party docs only | sounds in the text: `<laugh>` `<chuckle>` `<sigh>` `<gasp>` `<yawn>` ([what was checked](#sounds-in-the-text)). Seed | no |
 | MeloTTS | `melotts-zh_en.onnx` | **verified** with word errors (two runs) | `EN-US` (default); `EN-BR`, `ZH` per the CLI help; only `EN-US` tried | speed, seed | no |
 | Piper | `en_US-lessac-medium.onnx` | verified by ear on 2026-09-03; route answers 503 when unconfigured | the model is the voice | speed, seed | no |
 | Parler-TTS mini v1 | `parler-tts-mini-v1-Q8_0.gguf` + tokenizer + the full `parler-tts-mini-v1.safetensors` beside it | **intelligible** (2026-12-23): Whisper medium transcribes a 7 s and a 21 s text word for word. The GGUF holds no table for the words to speak, so that table is read from the full checkpoint; before this fix the sound had nothing to do with the text | the caption (`instructions`, which the CLI sends as `-v` when given) | caption, seed | no |
@@ -101,6 +101,17 @@ Covered in code but not on this machine: Qwen3-TTS CustomVoice (about 2.36M down
 - CosyVoice 2 returned fixed-length placeholder audio. It was refused with the reason; since 2026-12-26 the CLI runs it, the server does not.
 - OmniVoice was in the code but reachable from no entry point. It is now a speech engine (CLI and server).
 - The CLI's `--tokenizer` option supplies Parler's and FishSpeech's companion file.
+
+## Sounds in the text
+
+Checked on 2027-01-01 with "That is really funny. (sound) Well, let us go home now.": a recogniser's text shows whether the name of the sound was read aloud, and the length whether something
+was added. SenseVoice, which names sounds, was asked too. Nobody has listened to the clips yet.
+
+| Voice | Result |
+|---|---|
+| Chatterbox-Turbo | None of the nine is read aloud and each adds 0.2 to 1.7 s. SenseVoice hears the cleared throat as a cough and a breath at the laugh. Until that day eight of the nine were **read aloud** ("Well, sigh."): the file does not say that they are whole tokens. Its ten manners at the beginning of the text (`[whispering]`, `[angry]`, `[happy]`, `[sarcastic]`, `[dramatic]`, `[narration]`, `[fear]`, `[surprised]`, `[crying]`, `[advertisement]`) are not read aloud either; whether the voice changes was not judged |
+| Orpheus | None of the five is read aloud; there are 1.0 to 1.9 s between the sentences, with sound in them. SenseVoice hears the sigh and the gasp as a breath |
+| Supertonic 3 | **Not usable**, two voices and two seeds: `<breath>` is read aloud, `<sigh>` comes out as half a syllable, `<laugh>` adds 0.2 s. The makers name all three. Not looked into |
 
 ## Open
 

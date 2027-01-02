@@ -57,7 +57,7 @@ public static class TtsEngineCatalog
         "melo" => new(true, true, true, false, false,
             "Speaker names EN-US, EN-BR, ZH (the CLI help lists them)."),
         "chatterbox" => new(true, false, true, true, false,
-            "Turbo (one .gguf file) speaks English with its own voice. The original (its maker's folder) speaks 23 languages ('language' names one, such as de or pt; English by default) and copies a voice from a reference clip " +
+            "Turbo (one .gguf file) speaks English with its own voice, and makes sounds such as [laugh], [sigh] and [clear throat] in the text. The original (its maker's folder) speaks 23 languages ('language' names one, such as de or pt; English by default) and copies a voice from a reference clip " +
             "of about ten seconds. Preset voice resemble_default. Speed is not wired.", Language: true),
         "f5tts" => new(false, true, true, true, false,
             "Voice cloning from a reference clip: send the clip and its exact transcript (reference_text). No named voices."),

@@ -170,6 +170,12 @@ public static class QwenTtsTalkerPromptBuilder
     }
 
     /// <summary>
+    /// The makers use Qwen2Tokenizer and the talker files do not say so. The general default cuts words such as "I'm" and "let's" into other pieces than the voice
+    /// was taught with (found 2027-01-01).
+    /// </summary>
+    public static GgufTokenizer Tokenizer(GgufModel talker) => GgufTokenizer.FromGgufModel(talker, undeclaredPre: "qwen2");
+
+    /// <summary>
     /// Real language table (`qwen3-tts.codec.language_ids`/`language_names`, real 10-language
     /// GGUF metadata, e.g. "english"=id, "chinese"=id, ... -- lowercase-name keyed). Case-
     /// insensitive lookup, matching the real `prompt_builder_build`'s own `tolower` handling.

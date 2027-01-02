@@ -245,7 +245,9 @@ public sealed partial class GgufTokenizer : ITokenizer
     /// Creates a tokenizer from GGUF model metadata.
     /// Expects tokenizer.ggml.tokens, tokenizer.ggml.merges, and special token IDs.
     /// </summary>
-    public static GgufTokenizer FromGgufModel(GgufModel model)
+    /// <param name="model">The opened file.</param>
+    /// <param name="undeclaredPre">How text is cut (a name of <c>tokenizer.ggml.pre</c>) when the file does not say. Only for a caller that knows the model's own tokenizer.</param>
+    public static GgufTokenizer FromGgufModel(GgufModel model, string undeclaredPre = "")
     {
         var tokensArray = model.Metadata.TryGetValue("tokenizer.ggml.tokens", out var tokensObj)
             ? (object[])tokensObj
@@ -328,7 +330,7 @@ public sealed partial class GgufTokenizer : ITokenizer
             SeedChatTemplateBos = model.Metadata.TryGetValue("tokenizer.chat_template", out var chatTemplateBosObj)
                 && chatTemplateBosObj is string chatTemplateBosSource
                 && chatTemplateBosSource.TrimStart().StartsWith("{{- bos_token -}}", StringComparison.Ordinal),
-            TokenizerPre = model.Metadata.TryGetValue("tokenizer.ggml.pre", out var tpObj) ? (string)tpObj : "",
+            TokenizerPre = model.Metadata.TryGetValue("tokenizer.ggml.pre", out var tpObj) ? (string)tpObj : undeclaredPre,
             EogTokenIds = ModelHyperparams.GetIntArray(model.Metadata, "tokenizer.ggml.eog_token_ids") ?? [],
             ChatTemplate = model.Metadata.TryGetValue("tokenizer.chat_template", out var tmpl) && tmpl is string t ? t : null,
         };
