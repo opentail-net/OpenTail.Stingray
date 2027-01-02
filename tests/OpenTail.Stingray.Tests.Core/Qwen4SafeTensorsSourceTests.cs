@@ -257,6 +257,19 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.All(description.PlanningFacts.PerLayerGpuWeightBytes, bytes => Assert.Equal(0L, bytes));
             Assert.Equal(0L, description.PlanningFacts.TotalGpuWeightBytes);
             using var source = Qwen4SafeTensorsSource.Open(dir);
+            var deferred = Environment.GetEnvironmentVariable("STINGRAY_Q4E_SAFETENSORS_LAZY_WEIGHTS") == "1"
+                ? Qwen4ExpTensorSet.Find(source, "blk.0.ssm_a")!.Value
+                : new Qwen4ExpTensorRef("blk.0.ssm_a", source.FindTensor("blk.0.ssm_a")!.Value, source);
+            Assert.Equal((0, 0L), source.TransformedWeightStats);
+            nint firstPointer = (nint)deferred.DataPtr;
+            var materialized = source.TransformedWeightStats;
+            Assert.Equal(1, materialized.Tensors);
+            Assert.True(materialized.Bytes > 0);
+            Assert.Equal(firstPointer, (nint)deferred.DataPtr);
+            var pointers = new nint[16];
+            Parallel.For(0, pointers.Length, i => pointers[i] = (nint)deferred.DataPtr);
+            Assert.All(pointers, p => Assert.Equal(firstPointer, p));
+            Assert.Equal(materialized, source.TransformedWeightStats);
             float[] Read(string name) => MemoryMarshal.Cast<byte, float>(source.GetTensorData(source.FindTensor("blk.0." + name)!.Value)).ToArray();
             Assert.Equal(new float[] { 10, 30, 20, 40 }, Read("ssm_dt.bias"));
             Assert.Equal(new float[] { 0, 1, 4, 5, 2, 3, 6, 7 }, Read("ssm_alpha.weight"));

@@ -25,14 +25,42 @@ public readonly unsafe struct Qwen4ExpTensorRef
     public readonly string Name;
     public readonly GgufTensorInfo Info;
     public readonly DType DType;
-    public readonly byte* DataPtr;
+    private readonly byte* _dataPtr;
+    private readonly DeferredPointer? _deferred;
+    public byte* DataPtr => _deferred is null ? _dataPtr : _deferred.Get();
+
+    private sealed class DeferredPointer(IModelTensorSource source, GgufTensorInfo info)
+    {
+        private nint _pointer;
+        internal byte* Get()
+        {
+            nint pointer = Volatile.Read(ref _pointer);
+            if (pointer == 0)
+            {
+                pointer = (nint)source.GetTensorDataPtr(info);
+                if (pointer == 0) throw new InvalidOperationException($"No data for tensor {info.Name}.");
+                Interlocked.CompareExchange(ref _pointer, pointer, 0);
+            }
+            return (byte*)pointer;
+        }
+    }
 
     public Qwen4ExpTensorRef(string name, GgufTensorInfo info, byte* dataPtr)
     {
         Name = name;
         Info = info;
         DType = info.DType;
-        DataPtr = dataPtr;
+        _dataPtr = dataPtr;
+        _deferred = null;
+    }
+
+    internal Qwen4ExpTensorRef(string name, GgufTensorInfo info, IModelTensorSource source)
+    {
+        Name = name;
+        Info = info;
+        DType = info.DType;
+        _dataPtr = null;
+        _deferred = new DeferredPointer(source, info);
     }
 }
 
@@ -107,6 +135,8 @@ public sealed unsafe class Qwen4ExpLayerTensors
 /// </summary>
 public sealed unsafe class Qwen4ExpTensorSet
 {
+    private static readonly bool DeferNativeWeights =
+        Environment.GetEnvironmentVariable("STINGRAY_Q4E_SAFETENSORS_LAZY_WEIGHTS") == "1";
     public Qwen4ExpTensorRef TokEmbd { get; }
     public Qwen4ExpTensorRef Output { get; }
     public Qwen4ExpTensorRef HcHeadNorm { get; }
@@ -356,9 +386,11 @@ public sealed unsafe class Qwen4ExpTensorSet
     internal static Qwen4ExpTensorRef? Find(IModelTensorSource model, string name)
     {
         if (name == "per_layer_token_embd.weight" && model is IQwen4PleTable ple)
-            return new Qwen4ExpTensorRef(name, ple.PleInfo, null);
+            return new Qwen4ExpTensorRef(name, ple.PleInfo, (byte*)null);
         var info = model.FindTensor(name);
         if (!info.HasValue) return null;
+        if (DeferNativeWeights && model is Qwen4SafeTensorsSource)
+            return new Qwen4ExpTensorRef(name, info.Value, model);
         byte* ptr = model.GetTensorDataPtr(info.Value);
         return new Qwen4ExpTensorRef(name, info.Value, ptr);
     }
