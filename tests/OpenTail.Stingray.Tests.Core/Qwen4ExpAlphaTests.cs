@@ -653,6 +653,22 @@ public class Qwen4ExpAlphaTests
             forwardPass.ResetCache();
             Assert.Equal(-1, fp.SnapshotLength);
             Assert.Equal(-1, fp.ContinuationSnapshotLength);
+
+            // Exercise deferred references through both recurrent and full-attention paths.
+            // Repeated forwards must reuse the resolved pointers and reproduce eager logits.
+            var source = new SyntheticDeferredTensorSource();
+            layer0.SsmA = source.Defer(layer0.SsmA!.Value);
+            layer0.SsmOut = source.Defer(layer0.SsmOut!.Value);
+            layer1.AttnQ = source.Defer(layer1.AttnQ!.Value);
+            Assert.Equal(0, source.Resolutions);
+            using var deferredPass = new Qwen4ExpForwardPass(null!, hp, tensorSet);
+            Assert.Equal(logits0, deferredPass.Forward(token: 5, position: 0).ToArray());
+            Assert.Equal(logits1, deferredPass.Forward(token: 12, position: 1).ToArray());
+            Assert.Equal(3, source.Resolutions);
+            deferredPass.ResetCache();
+            Assert.Equal(logits0, deferredPass.Forward(token: 5, position: 0).ToArray());
+            Assert.Equal(logits1, deferredPass.Forward(token: 12, position: 1).ToArray());
+            Assert.Equal(3, source.Resolutions);
         }
         finally
         {
@@ -660,6 +676,28 @@ public class Qwen4ExpAlphaTests
             {
                 System.Runtime.InteropServices.NativeMemory.Free((void*)p);
             }
+        }
+    }
+
+    private sealed unsafe class SyntheticDeferredTensorSource : OpenTail.Stingray.Core.IModelTensorSource
+    {
+        private readonly Dictionary<string, (OpenTail.Stingray.Core.GgufTensorInfo Info, nint Pointer)> _tensors = new();
+        public int Resolutions { get; private set; }
+
+        public Qwen4ExpTensorRef Defer(Qwen4ExpTensorRef tensor)
+        {
+            _tensors.Add(tensor.Name, (tensor.Info, (nint)tensor.DataPtr));
+            return new Qwen4ExpTensorRef(tensor.Name, tensor.Info, this);
+        }
+
+        public IReadOnlyList<OpenTail.Stingray.Core.GgufTensorInfo> Tensors => throw new NotSupportedException();
+        public IReadOnlyDictionary<string, object> Metadata => throw new NotSupportedException();
+        public OpenTail.Stingray.Core.GgufTensorInfo? FindTensor(string name) => _tensors.TryGetValue(name, out var tensor) ? tensor.Info : null;
+        public ReadOnlySpan<byte> GetTensorData(OpenTail.Stingray.Core.GgufTensorInfo tensor) => throw new NotSupportedException();
+        public byte* GetTensorDataPtr(OpenTail.Stingray.Core.GgufTensorInfo tensor)
+        {
+            Resolutions++;
+            return (byte*)_tensors[tensor.Name].Pointer;
         }
     }
 
