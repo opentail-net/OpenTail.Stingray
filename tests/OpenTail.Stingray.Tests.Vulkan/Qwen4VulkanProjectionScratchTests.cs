@@ -8,6 +8,25 @@ namespace OpenTail.Stingray.Tests.Vulkan;
 
 public sealed class Qwen4VulkanProjectionScratchTests
 {
+    [Fact]
+    public void ProjectionScratchCountsUniqueBuffersAndReleasesThem()
+    {
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var scratch = new Qwen4VulkanProjectionScratch(gpu);
+        Assert.Equal(0, scratch.LogicalBytes);
+        scratch.Get(gpu, 32, 16);
+        scratch.Get(gpu, 32, 16);
+        scratch.Get(gpu, 16, 8);
+        scratch.GetPairOutput(16);
+        scratch.GetPairOutput(16);
+        Assert.Equal((32L + 16 + 16 + 8 + 16) * sizeof(float), scratch.LogicalBytes);
+        scratch.Dispose();
+        Assert.Equal(0, scratch.LogicalBytes);
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(19)]

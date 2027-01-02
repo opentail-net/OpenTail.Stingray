@@ -56,8 +56,9 @@ internal sealed unsafe class Qwen4VulkanExperts(VulkanBackend gpu, int capacity 
         double reloadMs = Stopwatch.GetElapsedTime(0, _reloadTicks).TotalMilliseconds;
         writer.WriteLine($"[q4e-vulkan-experts] entries={_entries.Count} hits={_hits} misses={_misses} " +
             $"evictions={_evictions} bufferReuses={_weightBufferReuses} residentWeightBytes={resident} " +
-            $"uploadedWeightBytes={_uploadedWeightBytes} allocationSetupMs={allocationMs:F1} reloadSetupMs={reloadMs:F1} " +
-            "(weights only; setup includes upload)");
+            $"uploadedWeightBytes={_uploadedWeightBytes} sharedProjectionScratchBytes={_scratch.LogicalBytes} " +
+            $"allocationSetupMs={allocationMs:F1} reloadSetupMs={reloadMs:F1} " +
+            "(logical weights and shared projection scratch only; setup includes upload)");
     }
 
     internal (long Hits, long Misses, long Evictions, long UploadedWeightBytes, int Entries) CacheStats

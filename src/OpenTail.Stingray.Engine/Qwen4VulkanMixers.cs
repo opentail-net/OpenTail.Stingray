@@ -110,8 +110,9 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
             $"routedGroups[1/2-4/5-16/17+]={_routedSingle}/{_routedTwoToFour}/{_routedFiveToSixteen}/{_routedOverTile} " +
             $"routedSingleRequestedWeightBytes={_routedSingleWeightBytes} " +
             $"routedSetupMs={System.Diagnostics.Stopwatch.GetElapsedTime(0, _routedSetupTicks).TotalMilliseconds:F1} " +
+            $"sharedProjectionScratchBytes={_scratch?.LogicalBytes ?? 0} " +
             $"projectionBatches={ProjectionBatchCalls} sharedBatches={SharedBatchCalls} routedBatches={RoutedBatchCalls} " +
-            $"expertProjectionTokenRows={BatchProjectedTokenRows} (weight bytes only; setup includes allocation and upload)");
+            $"expertProjectionTokenRows={BatchProjectedTokenRows} (logical weights and shared projection scratch only; setup includes allocation and upload)");
     }
     private readonly Qwen4VulkanProjectionScratch? _scratch = shareProjectionScratch ? new(gpu) : null;
     internal int ProjectionWorkspaceCount => _scratch?.WorkspaceCount ?? 0;

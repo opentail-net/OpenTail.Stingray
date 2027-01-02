@@ -15,6 +15,20 @@ internal sealed class Qwen4VulkanProjectionScratch(VulkanBackend gpu, bool batch
     internal bool BatchDownloads => batchDownloads;
     internal bool PinnedInputs => pinInputs && gpu.IsIntegratedGpu;
     internal int WorkspaceCount { get { lock (Gate) return _buffers.Count; } }
+    /// <summary>Logical F32 scratch bytes, excluding allocator alignment and driver overhead.</summary>
+    internal long LogicalBytes
+    {
+        get
+        {
+            lock (Gate)
+            {
+                long elements = 0;
+                foreach (var (cols, rows) in _buffers.Keys) elements += (long)cols + rows;
+                foreach (int rows in _pairOutputs.Keys) elements += rows;
+                return checked(elements * sizeof(float));
+            }
+        }
+    }
 
     internal void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
 
