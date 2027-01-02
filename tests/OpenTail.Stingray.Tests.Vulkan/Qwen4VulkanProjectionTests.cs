@@ -927,6 +927,26 @@ public sealed class Qwen4VulkanProjectionTests
             return (ms, top);
         }
 
+        if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SINGLETON_CPU_BASELINE") == "1")
+        {
+            (double Ms, int Top) RunCpu(string phase)
+            {
+                using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                ReadOnlySpan<float> logits = pass.Prefill(tokens);
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                int top = 0;
+                for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[top]) top = i;
+                Console.WriteLine($"Routed prefill {phase} CPU ms={ms:F1} argmax={top}");
+                return (ms, top);
+            }
+            RunCpu("warmup"); Run(true, "warmup");
+            var cpu1 = RunCpu("timed"); var split1 = Run(true, "timed");
+            var split2 = Run(true, "timed"); var cpu2 = RunCpu("timed");
+            Assert.Equal(cpu1.Top, split1.Top); Assert.Equal(cpu1.Top, split2.Top); Assert.Equal(cpu1.Top, cpu2.Top);
+            Console.WriteLine($"Routed prefill mean CPU={(cpu1.Ms + cpu2.Ms) / 2:F1} ms split={(split1.Ms + split2.Ms) / 2:F1} ms.");
+            return;
+        }
         Run(false, "warmup"); Run(true, "warmup");
         var a = Run(false, "timed"); var b = Run(true, "timed");
         var c = Run(true, "timed"); var d = Run(false, "timed");
