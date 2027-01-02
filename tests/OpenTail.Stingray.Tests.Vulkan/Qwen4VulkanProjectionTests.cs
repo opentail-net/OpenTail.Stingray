@@ -987,19 +987,30 @@ public sealed class Qwen4VulkanProjectionTests
             return;
         }
 
+        (double Ms, int Top) RunCpu(string phase)
+        {
+            using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            ReadOnlySpan<float> logits = pass.Prefill(tokens);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            int top = 0;
+            for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[top]) top = i;
+            Console.WriteLine($"Routed prefill {phase} CPU ms={ms:F1} argmax={top}");
+            return (ms, top);
+        }
+
+        if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SPARSE_CPU_BASELINE") == "1")
+        {
+            RunCpu("warmup"); Run(true, "warmup", 4);
+            var cpu1 = RunCpu("timed"); var sparse1 = Run(true, "timed", 4);
+            var sparse2 = Run(true, "timed", 4); var cpu2 = RunCpu("timed");
+            Assert.Equal(cpu1.Top, sparse1.Top); Assert.Equal(cpu1.Top, sparse2.Top); Assert.Equal(cpu1.Top, cpu2.Top);
+            Console.WriteLine($"Routed prefill mean CPU={(cpu1.Ms + cpu2.Ms) / 2:F1} ms sparse={(sparse1.Ms + sparse2.Ms) / 2:F1} ms.");
+            return;
+        }
+
         if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SINGLETON_CPU_BASELINE") == "1")
         {
-            (double Ms, int Top) RunCpu(string phase)
-            {
-                using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
-                long start = System.Diagnostics.Stopwatch.GetTimestamp();
-                ReadOnlySpan<float> logits = pass.Prefill(tokens);
-                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                int top = 0;
-                for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[top]) top = i;
-                Console.WriteLine($"Routed prefill {phase} CPU ms={ms:F1} argmax={top}");
-                return (ms, top);
-            }
             RunCpu("warmup"); Run(true, "warmup");
             var cpu1 = RunCpu("timed"); var split1 = Run(true, "timed");
             var split2 = Run(true, "timed"); var cpu2 = RunCpu("timed");
