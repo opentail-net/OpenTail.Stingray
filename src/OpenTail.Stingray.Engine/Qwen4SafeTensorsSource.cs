@@ -19,6 +19,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     private readonly Dictionary<string, GgufTensorInfo> _infos = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Binding> _bindings = new(StringComparer.Ordinal);
     private readonly Dictionary<string, nint> _copies = new(StringComparer.Ordinal);
+    private long _copyBytes;
     private readonly List<(long End, nint Pointer)> _pleShards = [];
     private readonly Lock _gate = new();
     private readonly int _keyHeads, _valueHeads, _headDim, _hiddenSize, _convKernel, _hcWidth, _pleConvKernel, _experts, _moeWidth, _sharedWidth,
@@ -27,6 +28,10 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
     public IReadOnlyList<GgufTensorInfo> Tensors => _infos.Values.ToArray();
     public IReadOnlyDictionary<string, object> Metadata { get; }
     public GgufTensorInfo PleInfo { get; }
+    internal (int Tensors, long Bytes) TransformedWeightStats
+    {
+        get { lock (_gate) return (_copies.Count, _copyBytes); }
+    }
 
     public static bool IsCheckpoint(string path)
     {
@@ -308,7 +313,9 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             if (_copies.TryGetValue(tensor.Name, out nint cached)) return (byte*)cached;
             long count = tensor.ElementCount;
             int outBytes = convert ? 4 : bytes;
-            byte* dst = (byte*)NativeMemory.Alloc(checked((nuint)(count * outBytes)));
+            long copyBytes = checked(count * outBytes);
+            long totalCopyBytes = checked(_copyBytes + copyBytes);
+            byte* dst = (byte*)NativeMemory.Alloc(checked((nuint)copyBytes));
             try
             {
                 long SourceIndex(long i)
@@ -370,6 +377,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
                     else ((uint*)dst)[i] = ((uint*)src)[si];
                 }
                 _copies.Add(tensor.Name, (nint)dst);
+                _copyBytes = totalCopyBytes;
                 return dst;
             }
             catch { NativeMemory.Free(dst); throw; }
@@ -384,6 +392,7 @@ internal sealed unsafe class Qwen4SafeTensorsSource : IModelTensorSource, IQwen4
             _disposed = true;
             foreach (nint ptr in _copies.Values) NativeMemory.Free((void*)ptr);
             _copies.Clear();
+            _copyBytes = 0;
             _loader.Dispose();
         }
     }

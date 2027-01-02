@@ -34,6 +34,8 @@ public sealed class Qwen4SafeTensorsExtendedParityTests
         Assert.Equal(layers, tensors.Layers.Count);
         Console.WriteLine($"Native source open: {sourceSeconds:F2}s, working set {sourceWorkingSet / 1048576} MiB");
         Console.WriteLine($"Tensor setup: {setupSeconds:F2}s, working set {process.WorkingSet64 / 1048576} MiB");
+        var copies = native.TransformedWeightStats;
+        Console.WriteLine($"Transformed native weights: {copies.Tensors} tensors, {copies.Bytes / 1048576.0:F2} MiB of native allocations");
         Console.WriteLine($"Initial working set {initialWorkingSet / 1048576} MiB, peak process working set {process.PeakWorkingSet64 / 1048576} MiB, " +
             $"managed allocations {(GC.GetTotalAllocatedBytes(precise: true) - initialAllocated) / 1048576} MiB, {layers} layers");
     }

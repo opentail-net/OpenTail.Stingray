@@ -261,6 +261,10 @@ public sealed class Qwen4SafeTensorsSourceTests
             Assert.Equal(new float[] { 10, 30, 20, 40 }, Read("ssm_dt.bias"));
             Assert.Equal(new float[] { 0, 1, 4, 5, 2, 3, 6, 7 }, Read("ssm_alpha.weight"));
             Assert.Equal(new[] { -1f, -MathF.Exp(2), -MathF.Exp(1), -MathF.Exp(3) }, Read("ssm_a"));
+            var copies = source.TransformedWeightStats;
+            Assert.True(copies.Tensors > 0 && copies.Bytes > 0);
+            Read("ssm_a"); Read("ssm_dt.bias");
+            Assert.Equal(copies, source.TransformedWeightStats);
             Assert.Equal(new float[] { 0,1,2,3,8,9,10,11,4,5,6,7,12,13,14,15 }, Read("attn_gate.weight"));
             Assert.Equal(new float[] { 0,1,4,5,2,3,6,7,8,9,12,13,10,11,14,15 }, Read("ssm_out.weight"));
             Assert.Equal(Enumerable.Range(0, 16).Select(i => (float)i), Read("attn_qkv.weight").Take(16));
