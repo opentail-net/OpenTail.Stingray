@@ -679,10 +679,32 @@ public class Qwen4ExpAlphaTests
         }
     }
 
-    private sealed unsafe class SyntheticDeferredTensorSource : OpenTail.Stingray.Core.IModelTensorSource
+    [Fact]
+    public unsafe void DeferredTensor_ConcurrentFirstAccess_ResolvesOnlyOnce()
+    {
+        nint memory = (nint)System.Runtime.InteropServices.NativeMemory.Alloc(sizeof(float));
+        try
+        {
+            var info = new OpenTail.Stingray.Core.GgufTensorInfo("test", 1, [1], OpenTail.Stingray.Core.DType.Float32, 0);
+            var eager = new Qwen4ExpTensorRef("test", info, (byte*)memory);
+            var source = new SyntheticDeferredTensorSource(delayResolution: true);
+            var deferred = source.Defer(eager);
+            var pointers = new nint[64];
+            Parallel.For(0, pointers.Length, i => pointers[i] = (nint)deferred.DataPtr);
+            Assert.All(pointers, pointer => Assert.Equal(memory, pointer));
+            Assert.Equal(1, source.Resolutions);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free((void*)memory);
+        }
+    }
+
+    private sealed unsafe class SyntheticDeferredTensorSource(bool delayResolution = false) : OpenTail.Stingray.Core.IModelTensorSource
     {
         private readonly Dictionary<string, (OpenTail.Stingray.Core.GgufTensorInfo Info, nint Pointer)> _tensors = new();
-        public int Resolutions { get; private set; }
+        private int _resolutions;
+        public int Resolutions => Volatile.Read(ref _resolutions);
 
         public Qwen4ExpTensorRef Defer(Qwen4ExpTensorRef tensor)
         {
@@ -696,7 +718,8 @@ public class Qwen4ExpAlphaTests
         public ReadOnlySpan<byte> GetTensorData(OpenTail.Stingray.Core.GgufTensorInfo tensor) => throw new NotSupportedException();
         public byte* GetTensorDataPtr(OpenTail.Stingray.Core.GgufTensorInfo tensor)
         {
-            Resolutions++;
+            Interlocked.Increment(ref _resolutions);
+            if (delayResolution) Thread.Sleep(10);
             return (byte*)_tensors[tensor.Name].Pointer;
         }
     }

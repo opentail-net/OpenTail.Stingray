@@ -32,16 +32,23 @@ public readonly unsafe struct Qwen4ExpTensorRef
     private sealed class DeferredPointer(IModelTensorSource source, GgufTensorInfo info)
     {
         private nint _pointer;
+        private readonly object _gate = new();
+
         internal byte* Get()
         {
             nint pointer = Volatile.Read(ref _pointer);
-            if (pointer == 0)
+            if (pointer != 0) return (byte*)pointer;
+            lock (_gate)
             {
-                pointer = (nint)source.GetTensorDataPtr(info);
-                if (pointer == 0) throw new InvalidOperationException($"No data for tensor {info.Name}.");
-                Interlocked.CompareExchange(ref _pointer, pointer, 0);
+                pointer = _pointer;
+                if (pointer == 0)
+                {
+                    pointer = (nint)source.GetTensorDataPtr(info);
+                    if (pointer == 0) throw new InvalidOperationException($"No data for tensor {info.Name}.");
+                    Volatile.Write(ref _pointer, pointer);
+                }
+                return (byte*)pointer;
             }
-            return (byte*)pointer;
         }
     }
 
