@@ -3868,6 +3868,31 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
         ReadOnlySpan<int> posT, ReadOnlySpan<int> posY, ReadOnlySpan<int> posX,
         Qwen4ExpSequenceState sequence, bool recordMtp = false)
     {
+        if (!CpuPrefillWithVulkan)
+        {
+            ForwardImageChunkCore(embeddings, placeholderTokens, posT, posY, posX, sequence, recordMtp);
+            return;
+        }
+
+        // Image and video chunks are also prefill. Leave the device attachments available for subsequent decode.
+        var saved = (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+            _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill);
+        _vulkanProjection = null; _vulkanExperts = null; _vulkanRouter = null; _vulkanPle = null;
+        _vulkanHc = null; _vulkanQsa = null; _vulkanGdn = null; _vulkanMixers = null;
+        _vulkanShared = null; _vulkanSharedPrefill = null; _vulkanExpertPrefill = null;
+        try { ForwardImageChunkCore(embeddings, placeholderTokens, posT, posY, posX, sequence, recordMtp); }
+        finally
+        {
+            (_vulkanProjection, _vulkanExperts, _vulkanRouter, _vulkanPle, _vulkanHc,
+                _vulkanQsa, _vulkanGdn, _vulkanMixers, _vulkanShared, _vulkanSharedPrefill, _vulkanExpertPrefill) = saved;
+        }
+    }
+
+    private void ForwardImageChunkCore(
+        ReadOnlySpan<float> embeddings, ReadOnlySpan<int> placeholderTokens,
+        ReadOnlySpan<int> posT, ReadOnlySpan<int> posY, ReadOnlySpan<int> posX,
+        Qwen4ExpSequenceState sequence, bool recordMtp)
+    {
         sequence.ThrowIfDisposed();
         int n = placeholderTokens.Length;
         if (n == 0) return;

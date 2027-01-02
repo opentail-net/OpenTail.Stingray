@@ -1026,6 +1026,47 @@ public sealed class Qwen4VulkanProjectionTests
     }
 
     [Fact]
+    public void CheckpointCpuPicturePrefillVulkanDecodeComparison()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_CPU_PICTURE_PREFILL") == "1",
+            "Opt in to the checkpoint picture-prefill handoff comparison.");
+        string? path = ModelLocator.FindDeep("Qwen4-35B-A3B-Q4_K_M.gguf");
+        Assert.SkipUnless(path is not null, "Qwen4 checkpoint required.");
+        VulkanBackend? device;
+        try { device = new VulkanBackend(); }
+        catch (Exception ex) { Assert.Skip("Vulkan unavailable: " + ex.Message); return; }
+        using var gpu = device;
+        using var model = GgufModel.Open(path!);
+        int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
+        var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
+        var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
+        using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
+        using var gdn = new Qwen4VulkanGdn(gpu, cacheStates: true);
+        using var qsa = new Qwen4VulkanQsa(gpu, scoreIndexer: true, cacheKv: true);
+        using var hc = new Qwen4VulkanHc(gpu, roundQ8Activations: true);
+        hybrid.AttachVulkanGdn(gdn); hybrid.AttachVulkanQsa(qsa); hybrid.AttachVulkanHc(hc);
+        hybrid.CpuPrefillWithVulkan = true;
+        cpu.Prefill([10]); hybrid.Prefill([10]);
+        float[] soft = Enumerable.Range(0, 4 * hp.EmbedDim).Select(i => 0.02f * MathF.Sin(i * 0.13f)).ToArray();
+        int[] ids = [1, 1, 1, 1], t = [1, 1, 1, 1], y = [1, 1, 2, 2], x = [1, 2, 1, 2];
+        Assert.Throws<ArgumentException>(() => hybrid.ForwardImageChunk(soft, ids, t, y, x[..3], hybrid.DefaultSequence));
+        cpu.ForwardImageChunk(soft, ids, t, y, x, cpu.DefaultSequence);
+        hybrid.ForwardImageChunk(soft, ids, t, y, x, hybrid.DefaultSequence);
+        cpu.DefaultSequence.RopeDelta = hybrid.DefaultSequence.RopeDelta = -2;
+        Assert.Equal(0, gdn.StateUploads);
+        Assert.Equal(0L, qsa.KvRowsUploaded);
+        float[] expected = cpu.Forward(11, 5).ToArray(), actual = hybrid.Forward(11, 5).ToArray();
+        double dot = 0, xx = 0, yy = 0;
+        for (int i = 0; i < expected.Length; i++)
+        { dot += (double)expected[i] * actual[i]; xx += (double)expected[i] * expected[i]; yy += (double)actual[i] * actual[i]; }
+        double cosine = dot / Math.Sqrt(xx * yy);
+        Assert.True(double.IsFinite(cosine) && cosine > 0.98, $"Decode cosine {cosine:F6}");
+        Assert.True(gdn.StateUploads > 0 && qsa.KvRowsUploaded > 0);
+        Console.WriteLine($"CPU picture prefill, Vulkan decode cosine {cosine:F6}; state uploads={gdn.StateUploads}, KV rows={qsa.KvRowsUploaded}.");
+    }
+
+    [Fact]
     public void CheckpointCpuPrefillVulkanDecodeComparison()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_CPU_PREFILL") == "1",
