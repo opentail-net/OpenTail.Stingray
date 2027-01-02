@@ -66,7 +66,8 @@ public sealed class Qwen4VulkanProjectionTests
         int layers = Convert.ToInt32(model.Metadata["qwen4exp.block_count"]);
         var hp = Qwen4ExpHyperparams.FromMetadata(model.Metadata, layers);
         var tensors = Qwen4ExpTensorSet.Load(model, hp, layers);
-        bool reuseRouted = routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_PREFILL_SCRATCH") == "1";
+        bool cpuSingles = routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1";
+        bool reuseRouted = cpuSingles || routed && Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_PREFILL_SCRATCH") == "1";
         using var cache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: reuseRouted);
         using var cpu = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
         using var hybrid = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
@@ -84,7 +85,13 @@ public sealed class Qwen4VulkanProjectionTests
             Assert.True(stats.Allocations > 0 && stats.Reloads > 0 && stats.UploadedBytes > 0);
             Console.WriteLine($"Routed prefill slots: allocations={stats.Allocations} reloads={stats.Reloads} scratchHits={stats.Hits} residentCacheHits={stats.CacheHits} residentBytes={stats.ResidentBytes} uploadedBytes={stats.UploadedBytes}.");
         }
-        Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
+        if (cpuSingles)
+        {
+            Assert.True(hybrid.VulkanRoutedCpuSingletonGroups > 0);
+            Assert.Equal(0, cache.RoutedBatchCalls);
+            Console.WriteLine($"Routed singleton groups on CPU: {hybrid.VulkanRoutedCpuSingletonGroups}; dense Vulkan batches: {cache.SharedBatchCalls}.");
+        }
+        Assert.True(mixer ? cache.ProjectionBatchCalls > 0 : cpuSingles ? cache.SharedBatchCalls > 0 : routed ? cache.RoutedBatchCalls > 0 : cache.SharedBatchCalls > 0, "No projection ran on Vulkan. Types: " +
             string.Join(", ", tensors.Layers.Where(l => l.FfnGateShexp.HasValue).Select(l =>
                 $"{l.FfnGateShexp!.Value.DType}/{l.FfnUpShexp!.Value.DType}/{l.FfnDownShexp!.Value.DType}").Distinct()));
         double dot = 0, xx = 0, yy = 0;

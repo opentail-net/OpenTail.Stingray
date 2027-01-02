@@ -86,6 +86,10 @@ public sealed class Qwen4VulkanProjectionScratchTests
             Assert.Equal(1, transient.RoutedUploadStats.Hits);
             Assert.Equal(3L * cols * hidden * sizeof(ushort), transient.RoutedUploadStats.ResidentBytes);
             Assert.Equal(0, transient.CacheStats.ResidentBytes);
+            Assert.True(transient.TrySharedBatch(Qwen4VulkanExperts.Slice(gr, 0, 0, hidden),
+                Qwen4VulkanExperts.Slice(ur, 0, 0, hidden), Qwen4VulkanExperts.Slice(dr, 0, 0, cols),
+                input, reused, tokens, cols, hidden, cols, routedPrefill: true));
+            Match(shared, reused);
             using var warm = new Qwen4VulkanMixers(gpu, 1024 * 1024, reuseRoutedUploads: true);
             Assert.True(warm.TrySharedBatch(Qwen4VulkanExperts.Slice(gr, 0, 0, hidden),
                 Qwen4VulkanExperts.Slice(ur, 0, 0, hidden), Qwen4VulkanExperts.Slice(dr, 0, 0, cols),

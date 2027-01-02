@@ -351,21 +351,20 @@ internal sealed unsafe class Qwen4VulkanMixers(VulkanBackend gpu, long capacityB
 
     /// <summary>Runs shared experts in bounded token tiles during layer-major prefill.</summary>
     public bool TrySharedBatch(Qwen4ExpTensorRef gate, Qwen4ExpTensorRef up, Qwen4ExpTensorRef down,
-        float[] input, float[] output, int tokens, int cols, int hidden, int rows)
+        float[] input, float[] output, int tokens, int cols, int hidden, int rows, bool routedPrefill = false)
     {
         static bool Shape(Qwen4ExpTensorRef w, int cols, int rows) =>
             w.Info.Dimensions.Length == 2 && w.Info.Dimensions[0] == cols && w.Info.Dimensions[1] == rows
             && SupportsBatch(w, cols);
-        if (tokens < 2 || !Shape(gate, cols, hidden) || !Shape(up, cols, hidden) || !Shape(down, hidden, rows)
+        if (tokens < 2 || (routedPrefill && rows != cols) || !Shape(gate, cols, hidden) || !Shape(up, cols, hidden) || !Shape(down, hidden, rows)
             || gate.Info.ByteSize + up.Info.ByteSize + down.Info.ByteSize > capacityBytes
             || gate.Info.ByteSize > int.MaxValue || up.Info.ByteSize > int.MaxValue || down.Info.ByteSize > int.MaxValue)
             return false;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var g = GetOrCreate(gate, cols, hidden);
-            var u = GetOrCreate(up, cols, hidden);
-            var d = GetOrCreate(down, hidden, rows);
+            var (g, u, d) = routedPrefill ? GetRoutedWeights(gate, up, down, cols, hidden)
+                : (GetOrCreate(gate, cols, hidden), GetOrCreate(up, cols, hidden), GetOrCreate(down, hidden, rows));
             if (_batch is null || _batchShape != (cols, hidden, rows))
             {
                 _batch?.Dispose();

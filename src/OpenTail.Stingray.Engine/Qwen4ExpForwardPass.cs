@@ -1840,6 +1840,9 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     private Qwen4VulkanMixers? _vulkanShared;
     private Qwen4VulkanMixers? _vulkanSharedPrefill;
     private Qwen4VulkanMixers? _vulkanExpertPrefill;
+    private readonly bool _vulkanRoutedCpuSingletons =
+        Environment.GetEnvironmentVariable("STINGRAY_Q4E_VULKAN_ROUTED_CPU_SINGLE") == "1";
+    internal long VulkanRoutedCpuSingletonGroups { get; private set; }
     internal void AttachVulkanExperts(Qwen4VulkanExperts experts) => _vulkanExperts = experts;
     internal void AttachVulkanMixers(Qwen4VulkanMixers mixers) => _vulkanMixers = mixers;
     internal void AttachVulkanShared(Qwen4VulkanMixers projections) => _vulkanShared = projections;
@@ -2785,7 +2788,11 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             var gateW = hasSeparate ? layer.FfnGateExps!.Value : layer.FfnGateUpExps!.Value;
             var upW = hasSeparate ? layer.FfnUpExps!.Value : layer.FfnGateUpExps!.Value;
             int upOffset = hasSeparate ? 0 : interDim;
-            bool routedGpu = _vulkanExpertPrefill?.TryRoutedBatch(gateW, upW, downExps, upOffset,
+            bool splitSingletons = _vulkanExpertPrefill is not null && _vulkanRoutedCpuSingletons;
+            if (splitSingletons)
+                foreach (int x in usedExperts)
+                    if (count[x + 1] - count[x] == 1) VulkanRoutedCpuSingletonGroups++;
+            bool routedGpu = !splitSingletons && _vulkanExpertPrefill?.TryRoutedBatch(gateW, upW, downExps, upOffset,
                 usedExperts, count, pairOf, topW, input, output, n, topK, E, interDim) == true;
             if (!routedGpu)
             {
@@ -2807,7 +2814,8 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
                             var g = Qwen4VulkanExperts.Slice(gateW, x, 0, interDim);
                             var u = Qwen4VulkanExperts.Slice(upW, x, upOffset, interDim);
                             var d = Qwen4VulkanExperts.Slice(downExps, x, 0, E);
-                            gpu = projections.TrySharedBatch(g, u, d, buf.gathered, buf.down, cnt, E, interDim, E);
+                            gpu = projections.TrySharedBatch(g, u, d, buf.gathered, buf.down, cnt, E, interDim, E,
+                                routedPrefill: splitSingletons);
                         }
                         if (!gpu)
                         {
