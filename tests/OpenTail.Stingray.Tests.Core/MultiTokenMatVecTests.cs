@@ -170,7 +170,8 @@ public unsafe class MultiTokenMatVecTests
     // The opt-in Q8_K activation (STINGRAY_Q4E_Q4K_Q8K) on the grouped path: equal to MatVecQ4KQ8K per group.
     [InlineData(DType.Q4_K, 512, 2048, true)]
     [InlineData(DType.Q4_K, 2048, 512, true)]
-    public void MatVecGroups_MatchesPerGroupSerialMatVecBitForBit(DType dtype, int rows, int cols, bool q8k = false)
+    [InlineData(DType.Q4_K, 512, 2048, true, true)]
+    public void MatVecGroups_MatchesPerGroupSerialMatVecBitForBit(DType dtype, int rows, int cols, bool q8k = false, bool oddBlock = false)
     {
         int[] tokenCounts = [1, 9, 3, 17, 8, 2];
         int count = tokenCounts.Length;
@@ -210,7 +211,7 @@ public unsafe class MultiTokenMatVecTests
                 else
                     MultiTokenMatVec.MatVec((float*)handles[4 * i + 2].AddrOfPinnedObject(), ws[i], ins[i], tokenCounts[i], rows, cols, dtype, parallel: false);
             }
-            MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, count, rows, cols, dtype, q4kQ8k: q8k);
+            MultiTokenMatVec.MatVecGroups(outs, ws, ins, toks, count, rows, cols, dtype, rowBlock: oddBlock ? 3 : 16, q4kQ8k: q8k);
         }
         finally
         {

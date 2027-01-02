@@ -250,7 +250,10 @@ public static unsafe class MultiTokenMatVec
         if (!Blockable(dtype, cols) || (rowBlock & 1) != 0)
         {
             for (int i = 0; i < count; i++)
-                MatVec(outputs[i], weights[i], inputs[i], tokens[i], rows, cols, dtype, parallel: false);
+                if (q4kQ8k && dtype == DType.Q4_K)
+                    MatVecQ4KQ8K(outputs[i], weights[i], inputs[i], tokens[i], rows, cols, parallel: false);
+                else
+                    MatVec(outputs[i], weights[i], inputs[i], tokens[i], rows, cols, dtype, parallel: false);
             return;
         }
         // Q4_K with ggml's Q8_K activation (opt-in; see MatVecQ4KQ8K): each output equals that kernel's per token.
@@ -292,7 +295,10 @@ public static unsafe class MultiTokenMatVec
                 try
                 {
                     for (int t = 0; t < tokens[i]; t++) new ReadOnlySpan<float>(input + (long)picks[i][t] * cols, cols).CopyTo(new Span<float>(chosen + (long)t * cols, cols));
-                    MatVec(outputs[i], weights[i], chosen, tokens[i], rows, cols, dtype, parallel: false);
+                    if (q4kQ8k && dtype == DType.Q4_K)
+                        MatVecQ4KQ8K(outputs[i], weights[i], chosen, tokens[i], rows, cols, parallel: false);
+                    else
+                        MatVec(outputs[i], weights[i], chosen, tokens[i], rows, cols, dtype, parallel: false);
                 }
                 finally { NativeMemory.Free(chosen); }
             }

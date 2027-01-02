@@ -2797,7 +2797,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
             if (!routedGpu)
             {
                 EnsureLm(ref _exDown, n * topK * E); var down = _exDown!; // the pairs' outputs, expert by expert
-                if (MoeGroupsPrefill && !Q4KQ8K && _vulkanExpertPrefill is null && _repackedGates is null)
+                if (MoeGroupsPrefill && (!Q4KQ8K || MoeQ8KGroupsPrefill) && _vulkanExpertPrefill is null && _repackedGates is null)
                     RoutedExpertsGroups(gateW, upW, upOffset, downExps, usedExperts, count, pairOf, topK, input, down, interDim, n);
                 else
                 Parallel.For(0, usedExperts.Count,
@@ -2971,6 +2971,7 @@ public sealed unsafe partial class Qwen4ExpForwardPass : IForwardPass, IConversa
     }
 
     private static readonly bool MoeGroupsPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_GROUPS") != "0";
+    private static readonly bool MoeQ8KGroupsPrefill = Environment.GetEnvironmentVariable("STINGRAY_Q4E_MOE_Q8K_GROUPS") == "1";
 
     /// <summary>Multi-token <see cref="ExpertMatVec"/>: rows [rowOffset, rowOffset + outDim) of expert <paramref name="expert"/>.</summary>
 
