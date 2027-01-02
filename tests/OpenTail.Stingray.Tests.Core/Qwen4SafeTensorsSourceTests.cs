@@ -8,6 +8,33 @@ namespace OpenTail.Stingray.Tests.Core;
 public sealed class Qwen4SafeTensorsSourceTests
 {
     [Fact]
+    public unsafe void OfficialDeferredWeightsResolveToCachedTransforms()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS_LAZY") == "1",
+            "Native deferred-weight verification requires explicit opt-in.");
+        Assert.Equal("1", Environment.GetEnvironmentVariable("STINGRAY_Q4E_SAFETENSORS_LAZY_WEIGHTS"));
+        string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
+        Assert.SkipUnless(directory is not null && Qwen4SafeTensorsConfigTests.HasAllShards(directory),
+            "Complete official SafeTensors checkpoint required.");
+        using var source = Qwen4SafeTensorsSource.Open(directory!);
+        string[] names = ["blk.0.attn_qkv.weight", "blk.0.ssm_out.weight", "blk.0.ssm_a", "blk.0.ssm_dt.bias"];
+        var tensors = names.Select(name => Qwen4ExpTensorSet.Find(source, name)!.Value).ToArray();
+        Assert.Equal((0, 0L), source.TransformedWeightStats);
+        var pointers = new nint[tensors.Length * 2];
+        Parallel.For(0, pointers.Length, i => pointers[i] = (nint)tensors[i % tensors.Length].DataPtr);
+        var copies = source.TransformedWeightStats;
+        Assert.True(copies.Tensors > 0 && copies.Bytes > 0);
+        for (int i = 0; i < tensors.Length; i++)
+        {
+            Assert.NotEqual((nint)0, pointers[i]);
+            Assert.Equal(pointers[i], pointers[i + tensors.Length]);
+            Assert.Equal((nint)source.GetTensorDataPtr(tensors[i].Info), pointers[i]);
+        }
+        Assert.Equal(copies, source.TransformedWeightStats);
+        Console.WriteLine($"Deferred native tensors: {tensors.Length} resolved, {copies.Tensors} transformed copies, {copies.Bytes} bytes.");
+    }
+
+    [Fact]
     public unsafe void OfficialPleRowsMatchAtEveryShardBoundary()
     {
         string? directory = Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_SAFETENSORS");
