@@ -315,9 +315,11 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         int layers = r.I32();
         if (layers != GdnState.Length) throw new InvalidDataException($"Saved state has {layers} layers; this model has {GdnState.Length}.");
         int tokensProcessed = r.I32(), pleSeen = r.I32();
+        if (tokensProcessed < 0 || pleSeen < 0) throw new InvalidDataException("Negative token count in a qwen4exp state.");
         for (int l = 0; l < layers; l++) { r.FloatsInto(GdnConvState[l]); r.FloatsInto(GdnState[l]); }
         r.FloatsInto(PleConvHistory);
         int histCount = r.I32();
+        if (histCount < -1) throw new InvalidDataException("Invalid PLE history count in a qwen4exp state.");
         if ((histCount < 0) != (PleHasher is null)) throw new InvalidDataException("Saved state and model disagree on the PLE hasher.");
         if (PleHasher is { } h)
         {
@@ -363,6 +365,7 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         public void Rows(List<float[]> rows)
         {
             int len = rows.Count > 0 ? rows[0].Length : 0;
+            if (rows.Count > 0 && len == 0) throw new InvalidOperationException("qwen4exp state rows cannot be empty.");
             I32(rows.Count);
             I32(len);
             foreach (var row in rows)
@@ -413,10 +416,11 @@ public sealed class Qwen4ExpSequenceState : IDisposable
         {
             int count = I32(), len = I32();
             if (count < 0 || len < 0) throw new InvalidDataException("Negative row count or length in a qwen4exp state.");
-            if ((long)count * len * sizeof(float) > Remaining)
+            if ((count == 0) != (len == 0)) throw new InvalidDataException("Invalid empty row layout in a qwen4exp state.");
+            // Divide before multiplying: both dimensions come from the saved file and their byte product can overflow Int64.
+            if (len != 0 && count > Remaining / sizeof(float) / len)
                 throw new InvalidDataException("Truncated qwen4exp sequence state: a list's rows are longer than the bytes left.");
             rows.Clear();
-            rows.Capacity = Math.Max(rows.Capacity, count);
             for (int i = 0; i < count; i++)
             {
                 var row = new float[len];

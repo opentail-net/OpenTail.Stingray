@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using OpenTail.Stingray.Engine;
 
 namespace OpenTail.Stingray.Tests.Core;
@@ -93,6 +94,48 @@ public sealed class Qwen4ExpStateStreamingTests
         using var other = new Qwen4ExpSequenceState(Layers + 2, l => l % 2 == 0, GdnConv, GdnState, PleHistory, null);
         using var ms = new MemoryStream(bytes, writable: false);
         Assert.Throws<InvalidDataException>(() => other.ImportFrom(ms, bytes.Length));
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 0)]
+    [InlineData(int.MaxValue, int.MaxValue)]
+    [InlineData(0, 1)]
+    public void ImportFrom_InvalidRowDimensions_AreRefusedAndReset(int count, int length)
+    {
+        using var source = Empty();
+        byte[] bytes = source.Export();
+        // The last list is empty and consists of its count and row length.
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(bytes.Length - 8), count);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(bytes.Length - 4), length);
+        using var target = Filled(seed: 8, tokens: 9, rows: 2, rowLength: 4);
+        using var stream = new MemoryStream(bytes, writable: false);
+        Assert.Throws<InvalidDataException>(() => target.ImportFrom(stream, bytes.Length));
+        Assert.Equal(0, target.TokensProcessed);
+        Assert.All(target.QsaKeyCache, rows => Assert.Empty(rows));
+    }
+
+    [Theory]
+    [InlineData(12)] // token count
+    [InlineData(16)] // PLE token count
+    public void ImportFrom_NegativeTokenCount_IsRefused(int offset)
+    {
+        using var source = Empty();
+        byte[] bytes = source.Export();
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset), -1);
+        using var target = Empty();
+        Assert.Throws<InvalidDataException>(() => target.Import(bytes));
+        Assert.Equal(0, target.TokensProcessed);
+    }
+
+    [Fact]
+    public void ImportFrom_InvalidMissingHasherMarker_IsRefused()
+    {
+        using var source = Empty();
+        byte[] bytes = source.Export();
+        int historyOffset = bytes.Length - Layers * 4 * 8 - 4;
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(historyOffset), -2);
+        using var target = Empty();
+        Assert.Throws<InvalidDataException>(() => target.Import(bytes));
     }
 
     [Fact]
