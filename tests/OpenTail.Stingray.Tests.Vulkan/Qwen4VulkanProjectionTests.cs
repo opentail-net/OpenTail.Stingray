@@ -957,13 +957,15 @@ public sealed class Qwen4VulkanProjectionTests
         Assert.Equal(16, tokens.Length);
         using var fullCache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
         using var splitCache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
+        using var sparseCache = new Qwen4VulkanMixers(gpu, 512L * 1024 * 1024, reuseRoutedUploads: true);
 
-        (double Ms, int Top) Run(bool split, string phase)
+        (double Ms, int Top) Run(bool split, string phase, int maxRows = 1)
         {
-            var cache = split ? splitCache : fullCache;
+            var cache = !split ? fullCache : maxRows > 1 ? sparseCache : splitCache;
             long before = cache.RoutedUploadStats.UploadedBytes;
             using var pass = new Qwen4ExpForwardPass(model, hp, tensors, maxContextLength: 32);
             pass.VulkanRoutedCpuSingletonsEnabled = split;
+            pass.VulkanRoutedCpuMaxRows = maxRows;
             pass.AttachVulkanExpertPrefill(cache);
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             ReadOnlySpan<float> logits = pass.Prefill(tokens);
@@ -971,8 +973,18 @@ public sealed class Qwen4VulkanProjectionTests
             int top = 0;
             for (int i = 1; i < logits.Length; i++) if (logits[i] > logits[top]) top = i;
             Assert.True(split ? pass.VulkanRoutedCpuSingletonGroups > 0 : cache.RoutedBatchCalls > 0);
-            Console.WriteLine($"Routed prefill {phase} split={split} ms={ms:F1} uploadedBytes={cache.RoutedUploadStats.UploadedBytes - before} cpuSingletons={pass.VulkanRoutedCpuSingletonGroups} argmax={top}");
+            Console.WriteLine($"Routed prefill {phase} split={split} maxRows={maxRows} ms={ms:F1} uploadedBytes={cache.RoutedUploadStats.UploadedBytes - before} cpuGroups={pass.VulkanRoutedCpuSparseGroups} argmax={top}");
             return (ms, top);
+        }
+
+        if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SPARSE_TIMING") == "1")
+        {
+            Run(true, "warmup", 1); Run(true, "warmup", 4);
+            var one1 = Run(true, "timed", 1); var four1 = Run(true, "timed", 4);
+            var four2 = Run(true, "timed", 4); var one2 = Run(true, "timed", 1);
+            Assert.Equal(one1.Top, four1.Top); Assert.Equal(one1.Top, four2.Top); Assert.Equal(one1.Top, one2.Top);
+            Console.WriteLine($"Routed prefill mean maxRows=1 {(one1.Ms + one2.Ms) / 2:F1} ms; maxRows=4 {(four1.Ms + four2.Ms) / 2:F1} ms.");
+            return;
         }
 
         if (Environment.GetEnvironmentVariable("STINGRAY_Q4E_TEST_VULKAN_SINGLETON_CPU_BASELINE") == "1")
